@@ -75,3 +75,43 @@ updates:
         applies-to: "security-updates"
         patterns:
           - "*"
+
+  # Base images in Dockerfile and Dockerfile.signal (node:24-slim). The tag
+  # floats within the Node major, so only new majors are proposed: take LTS
+  # (even) majors together with @tsconfig/node24 and the CI node-version, and
+  # close odd ones, which dependabot then stops proposing.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(docker)"
+
+  # Images in docker-compose.signal.yml and docker-compose.mongo.yml.
+  # mongo stays on the 8.0 release line that production runs: 8.1+ are
+  # short-lived minor releases and need a feature compatibility upgrade
+  # first. Patch bumps must also update config.mongodbMemoryServer.version
+  # in package.json (tests/mongoServerVersion.test.ts fails until they match).
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "mongo"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+    commit-message:
+      prefix: "chore(docker)"

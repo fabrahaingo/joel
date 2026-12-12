@@ -41,6 +41,11 @@
   "overrides": {
     "form-data": "^4.0.4"
   },
+  "config": {
+    "mongodbMemoryServer": {
+      "version": "8.0.40"
+    }
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@ngrok/ngrok": "^1.8.1",

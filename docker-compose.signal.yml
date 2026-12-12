@@ -1,23 +1,14 @@
 # JOEL Signal deployment: the bot plus the signal-cli daemon (REST + WebSocket).
 # Used both locally and as the Coolify deploy unit.
-#
-# The service is named "signalapi" (no hyphen) on purpose: Coolify derives its
-# magic-variable identifier from the service name, and a hyphen/underscore
-# identifier can't carry the "_8080" port suffix — so SERVICE_FQDN_SIGNALAPI_8080
-# would never route. A single-token name keeps the generated domain working.
 services:
   signalapi:
-    image: bbernhard/signal-cli-rest-api:latest
+    image: bbernhard/signal-cli-rest-api:0.102
     environment:
       - MODE=json-rpc # persistent daemon; enables the WebSocket receive endpoint
-      # Coolify fills this in and routes a generated domain to port 8080, so the
-      # QR-link endpoint is reachable. NOTE: signal-cli-rest-api has no auth —
-      # anyone with the URL can send/read as your number. Use it only to link
-      # the device, then remove the domain (the bot reaches the API internally).
-      - SERVICE_FQDN_SIGNALAPI_8080
-    # Internal only — the bot reaches this over the compose network. Coolify
-    # routes the generated domain to this port for one-time device linking via
-    # /v1/qrcodelink. No host port, so no clash on shared hosts.
+    # signal-cli-rest-api has no authentication: anyone who reaches it can send
+    # and read as the linked number. Keep it on the compose network only (no
+    # published port, no proxy domain); the bot reaches it at signalapi:8080.
+    # Device linking goes through an SSH tunnel, see .env.template.
     expose:
       - "8080"
     volumes:
