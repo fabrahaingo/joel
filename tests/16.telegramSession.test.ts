@@ -129,6 +129,24 @@ describe("sendTelegramMessage — error handling", () => {
     expect(postSpy.mock.calls.length).toBeGreaterThan(5);
   });
 
+  it("waits the retry_after Telegram names on 'Too Many Requests'", async () => {
+    const delays: number[] = [];
+    vi.stubGlobal("setTimeout", (fn: () => void, ms: number) => {
+      delays.push(ms);
+      fn();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    });
+    const tooMany = axiosErr("Too Many Requests: retry after 7");
+    // @ts-expect-error minimal response shape for the handler
+    tooMany.response.data.parameters = { retry_after: 7 };
+    postSpy.mockRejectedValueOnce(tooMany);
+
+    const res = await sendTelegramMessage("TOK", "123", "hi", baseOpt);
+
+    expect(res).toBe(true);
+    expect(delays).toContain(7000);
+  });
+
   it("retries on a network-retryable code then aborts", async () => {
     postSpy.mockRejectedValue(axiosErr(undefined, "ECONNRESET"));
     const res = await sendTelegramMessage("TOK", "123", "hi", baseOpt);

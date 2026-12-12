@@ -65,6 +65,27 @@ describe("textFromMessage", () => {
     ).toBeNull();
   });
 
+  it("returns null when a message lacks the payload its type names", () => {
+    // Seen in production: type "interactive" with no `interactive` object.
+    for (const message of [
+      { type: "interactive" },
+      { type: "interactive", interactive: { type: "list_reply" } },
+      { type: "interactive", interactive: { type: "button_reply" } },
+      { type: "text" },
+      { type: "button" }
+    ]) {
+      expect(textFromMessage(asMessage(message))).toBeNull();
+    }
+  });
+
+  it("warns without message content on a payload-less interactive reply", () => {
+    textFromMessage(asMessage({ type: "interactive" }));
+    expect(logWarningSpy).toHaveBeenCalledWith(
+      "WhatsApp",
+      "Interactive message without a readable reply (subtype: missing)"
+    );
+  });
+
   it("warns once for a media message and returns null", () => {
     expect(textFromMessage(asMessage({ type: "image", image: {} }))).toBeNull();
     expect(logWarningSpy).toHaveBeenCalledWith(

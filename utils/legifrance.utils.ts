@@ -306,12 +306,21 @@ function publicationDayOf(
  * Days on which no Journal officiel was published, per Legifrance. This is what
  * separates "nothing was published" from "the fetch failed": without it an
  * empty summary is ambiguous and every Sunday looks like an outage.
+ *
+ * A list fetched before `day` started cannot name `day` yet, so it is fetched
+ * again for that day whatever its age.
  */
-async function getDaysWithoutJo(): Promise<Set<string>> {
+async function getDaysWithoutJo(day: Date): Promise<Set<string>> {
   const now = Date.now();
+  const dayStart = new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate()
+  ).getTime();
   if (
     datesWithoutJoCache != null &&
-    now - datesWithoutJoCache.fetchedAt < DATES_WITHOUT_JO_TTL_MS
+    now - datesWithoutJoCache.fetchedAt < DATES_WITHOUT_JO_TTL_MS &&
+    datesWithoutJoCache.fetchedAt >= dayStart
   ) {
     return datesWithoutJoCache.days;
   }
@@ -402,7 +411,7 @@ export async function fetchLegifranceMetaDay(
   };
 
   try {
-    const daysWithoutJo = await getDaysWithoutJo();
+    const daysWithoutJo = await getDaysWithoutJo(day);
     if (daysWithoutJo.has(dateYMD)) return emptyResult;
 
     const [year, month, dayOfMonth] = dateYMD

@@ -13,22 +13,34 @@ export function textFromMessage(
   // client library still indexes [0] and hands us `undefined`.
   if (msg == null) return null;
 
+  // The library types mark each payload as present for its `type`, but Meta
+  // delivers messages where it is missing (seen: "interactive" with no
+  // `interactive` object), so every nested read is guarded.
   switch (msg.type) {
     //  Plain text
     case "text":
-      return msg.text.body;
+      return (msg.text as typeof msg.text | undefined)?.body ?? null;
 
     // Quick-reply buttons
     case "button":
-      return msg.button.text;
+      return (msg.button as typeof msg.button | undefined)?.text ?? null;
 
-    //  Interactive replies (List, Reply-button, Flow)  */
-    case "interactive":
-      switch (msg.interactive.type) {
+    //  Interactive replies (List, Reply-button, Flow)
+    case "interactive": {
+      const interactive = msg.interactive as typeof msg.interactive | undefined;
+      let title: string | undefined;
+      switch (interactive?.type) {
         case "list_reply":
-          return msg.interactive.list_reply.title;
+          title = (
+            interactive.list_reply as typeof interactive.list_reply | undefined
+          )?.title;
+          break;
         case "button_reply":
-          return msg.interactive.button_reply.title;
+          title = (
+            interactive.button_reply as
+              typeof interactive.button_reply | undefined
+          )?.title;
+          break;
         /*
       case "nfm_reply": // Flow submission
         return (
@@ -37,7 +49,15 @@ export function textFromMessage(
           null);
         */
       }
+      if (title != null) return title;
+      if (interactive?.type !== "nfm_reply") {
+        void logWarning(
+          "WhatsApp",
+          `Interactive message without a readable reply (subtype: ${interactive?.type ?? "missing"})`
+        );
+      }
       return null;
+    }
 
     /*  Catch-all for anything the API marks
          as unsupported or future types  */

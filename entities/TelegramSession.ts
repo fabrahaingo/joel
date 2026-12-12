@@ -150,6 +150,8 @@ interface TelegramAPIError {
   message: string;
   status: number;
   description?: string;
+  /** Set on a 429: `retry_after` is the flood-wait in seconds. */
+  parameters?: { retry_after?: number };
 }
 
 /*
@@ -362,9 +364,13 @@ async function handleTelegramAPIErrors(
         event: "/message-fail-too-many-requests",
         messageApp: "Telegram"
       });
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.pow(2, retryParameters.retryNumber) * 1000)
-      );
+      // Retrying before the flood-wait Telegram names ends earns another 429.
+      const retryAfterSeconds = tgError.response?.data.parameters?.retry_after;
+      const delayMs =
+        typeof retryAfterSeconds === "number" && retryAfterSeconds > 0
+          ? retryAfterSeconds * 1000
+          : Math.pow(2, retryParameters.retryNumber) * 1000;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
       return await retryParameters.retryFunction(
         retryParameters.retryNumber + 1
       );
