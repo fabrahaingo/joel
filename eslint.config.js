@@ -26,6 +26,14 @@ export default defineConfig(
   },
   prettierConfig,
   eslintPluginPrettierRecommended,
+  // Mongoose schema definitions: the typings declare SchemaTypeOptions as a
+  // class, but the Schema API takes plain object literals for every field.
+  {
+    files: ["models/**/*.ts"],
+    rules: {
+      "@typescript-eslint/no-unsafe-class-instance-assignment": "off"
+    }
+  },
   // Test files: `expect(obj.method)` reads a method without calling it, which
   // trips unbound-method even though vitest never re-binds `this`. This is a
   // known false positive in assertion code, so relax it for tests only.
