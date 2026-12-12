@@ -22,6 +22,7 @@ vi.mock("../utils/umami.ts", () => ({
 vi.mock("../utils/debugLogger.ts", () => ({ logError: logErrorSpy }));
 
 import User, { USER_SCHEMA_VERSION } from "../models/User.ts";
+import umami from "../utils/umami.ts";
 
 // The follow no longer exists: $max matched nothing to raise.
 const ZERO_UPDATE = { matchedCount: 0, modifiedCount: 0 } as unknown as Awaited<
@@ -372,5 +373,99 @@ describe("sendOrganisationUpdate", () => {
     expect(await sendOrganisationUpdate(userInfo, map, names, opts)).toBe(
       false
     );
+  });
+});
+
+describe("notifyOrganisationsUpdates: retroactive mode", () => {
+  const RECENT = new Date("2026-07-01");
+  const OTHER = "Q999";
+  const oldRecord = () =>
+    record({
+      source_date: "2026-03-01",
+      organisations: [
+        { nom: "Conseil", wikidata_id: WID },
+        { nom: "Autre", wikidata_id: OTHER }
+      ]
+    });
+  const retro = (keys?: Set<string>) =>
+    [undefined, false, new Date(), { keys }] as const;
+
+  it("delivers old records without moving lastUpdate", async () => {
+    await makeOrg();
+    const user = await makeUser(WID, {
+      followedOrganisations: [{ wikidataId: WID, lastUpdate: RECENT }]
+    });
+
+    await notifyOrganisationsUpdates(
+      [oldRecord()],
+      ["Telegram"],
+      opts,
+      new Date(),
+      ...retro(new Set([WID]))
+    );
+
+    expect(sendMessageSpy).toHaveBeenCalledTimes(1);
+    const text = String((sendMessageSpy.mock.calls[0] as unknown[])[1]);
+    expect(text).toContain("a posteriori");
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.followedOrganisations[0].lastUpdate.getTime()).toBe(
+      RECENT.getTime()
+    );
+    expect(
+      vi.mocked(umami.logAsync).mock.calls.map((c) => c[0].payload)
+    ).toContainEqual({ retroactive: true });
+  });
+
+  it("keeps filtering old records out in normal mode", async () => {
+    await makeOrg();
+    await makeUser(WID, {
+      followedOrganisations: [{ wikidataId: WID, lastUpdate: RECENT }]
+    });
+
+    await notifyOrganisationsUpdates(
+      [oldRecord()],
+      ["Telegram"],
+      opts,
+      new Date()
+    );
+
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+  });
+
+  it("skips the followers of an organisation the record names but was not checked", async () => {
+    await makeOrg();
+    await makeOrg(OTHER, "Autre");
+    await makeUser(OTHER);
+
+    await notifyOrganisationsUpdates(
+      [oldRecord()],
+      ["Telegram"],
+      opts,
+      new Date(),
+      ...retro(new Set([WID]))
+    );
+
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+  });
+
+  it("stores retroactive pending batches with their keys for WhatsApp", async () => {
+    await makeOrg();
+    const user = await makeUser(WID, {
+      messageApp: "WhatsApp",
+      waitingReengagement: false,
+      followedOrganisations: [{ wikidataId: WID, lastUpdate: RECENT }]
+    });
+
+    await notifyOrganisationsUpdates(
+      [oldRecord()],
+      ["WhatsApp"],
+      opts,
+      new Date(Date.now() + 25 * HOUR),
+      ...retro(new Set([WID]))
+    );
+
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.pendingNotifications[0].retroactiveKeys).toEqual([WID]);
   });
 });

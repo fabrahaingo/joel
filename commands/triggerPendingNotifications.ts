@@ -2,6 +2,8 @@ import { ISession, JORFReference } from "../types.ts";
 import { logError } from "../utils/debugLogger.ts";
 import { timeDaysBetweenDates } from "../utils/date.utils.ts";
 import { notifyAllFollows } from "../notifications/runNotificationProcess.ts";
+import { notifyPeopleUpdates } from "../notifications/peopleNotifications.ts";
+import { notifyOrganisationsUpdates } from "../notifications/organisationNotifications.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import pLimit from "p-limit";
 import { JORFSearchPublication } from "../entities/JORFSearchResponseMeta.ts";
@@ -48,6 +50,12 @@ export const triggerPendingNotifications = async (
 
     let source_id_publications: JORFReference[] = [];
     let source_id_items: JORFReference[] = [];
+    // Retroactive batches skip the follows' lastUpdate filter on replay: their
+    // records are dated before it by construction.
+    const retroactive = {
+      people: { refs: new Set<JORFReference>(), keys: new Set<string>() },
+      organisation: { refs: new Set<JORFReference>(), keys: new Set<string>() }
+    };
 
     let people_item_nb = 0;
     let function_item_nb = 0;
@@ -74,7 +82,16 @@ export const triggerPendingNotifications = async (
           break;
       }
 
-      if (pendingNotification.notificationType === "meta") {
+      const retroKeys = pendingNotification.retroactiveKeys;
+      if (
+        retroKeys != null &&
+        (pendingNotification.notificationType === "people" ||
+          pendingNotification.notificationType === "organisation")
+      ) {
+        const target = retroactive[pendingNotification.notificationType];
+        pendingNotification.source_ids.forEach((id) => target.refs.add(id));
+        retroKeys.forEach((key) => target.keys.add(key));
+      } else if (pendingNotification.notificationType === "meta") {
         source_id_publications = source_id_publications.concat(
           pendingNotification.source_ids
         );
@@ -89,7 +106,13 @@ export const triggerPendingNotifications = async (
     const itemsOut = new Map<JORFReference, JORFSearchItem[]>(); // keep order
 
     // The same reference can appear in several pending batches; fetch it once.
-    const uniqueReferences = [...new Set(source_id_items)];
+    const uniqueReferences = [
+      ...new Set([
+        ...source_id_items,
+        ...retroactive.people.refs,
+        ...retroactive.organisation.refs
+      ])
+    ];
 
     // Delivering a partial pile and then clearing it would lose the items of
     // the refs that failed, so one failure keeps the whole pile for later and
@@ -121,9 +144,10 @@ export const triggerPendingNotifications = async (
     const candidateJORFPublications: JORFSearchPublication[] =
       await Publication.find({ id: { $in: source_id_publications } });
 
-    const candidateJORFSearchItems: JORFSearchItem[] = Array.from(
-      itemsOut.values()
-    ).flat();
+    const itemsOf = (refs: Iterable<JORFReference>): JORFSearchItem[] =>
+      [...new Set(refs)].flatMap((ref) => itemsOut.get(ref) ?? []);
+
+    const candidateJORFSearchItems = itemsOf(source_id_items);
 
     const failedHandlers = await notifyAllFollows(
       candidateJORFSearchItems,
@@ -136,6 +160,43 @@ export const triggerPendingNotifications = async (
       [session.user._id],
       true
     );
+
+    const retroactiveDeliveries = [
+      {
+        name: "retroactive people",
+        batch: retroactive.people,
+        notify: notifyPeopleUpdates
+      },
+      {
+        name: "retroactive organisations",
+        batch: retroactive.organisation,
+        notify: notifyOrganisationsUpdates
+      }
+    ];
+    for (const { name, batch, notify } of retroactiveDeliveries) {
+      if (batch.refs.size === 0) continue;
+      const now = new Date();
+      try {
+        await notify(
+          itemsOf(batch.refs),
+          [session.messageApp],
+          session.extractMessageAppsOptions(),
+          now,
+          [session.user._id],
+          true,
+          now,
+          { keys: batch.keys }
+        );
+      } catch (error) {
+        failedHandlers.push(name);
+        await logError(
+          session.messageApp,
+          `Error delivering pending ${name} notifications`,
+          error
+        );
+      }
+    }
+
     if (failedHandlers.length > 0) {
       // Keep the pending queue so the user can retrigger; clearing it here would
       // drop the notifications the failed handlers never delivered.
