@@ -1,4 +1,4 @@
-FROM node:24-slim AS builder
+FROM node:25-slim AS builder
 
 # sharp needs these native libs
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -16,7 +16,7 @@ RUN npm run build
 
 # ---
 
-FROM node:24-slim AS production
+FROM node:25-slim AS production
 
 # sharp needs these native libs
 RUN apt-get update && apt-get install -y --no-install-recommends \
