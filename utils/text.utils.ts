@@ -9,8 +9,9 @@ import { SIGNAL_MESSAGE_CHAR_LIMIT } from "../entities/SignalSession.ts";
 import { MATRIX_MESSAGE_CHAR_LIMIT } from "../entities/MatrixSession.ts";
 
 const injectionCharacters = /[<>`{}[\]$]/g;
+// Line feed (\u000A) is kept: multi-line answers carry one entry per line.
 // eslint-disable-next-line no-control-regex
-const controlCharacters = /[\u0000-\u001F\u007F]+/g;
+const controlCharacters = /[\u0000-\u0009\u000B-\u001F\u007F]+/g;
 const markdownCharacters = /[*_]/g;
 
 export function sanitizeUserInput(input: string): string {

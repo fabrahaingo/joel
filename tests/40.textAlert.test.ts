@@ -343,3 +343,98 @@ describe("TEXT_SEARCH_YEARS_BACK env", () => {
     expect(text).toContain("2 ans");
   });
 });
+
+describe("batch text alerts (one per line)", () => {
+  const allSent = () => sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
+
+  it("lists each new expression with its match count", async () => {
+    await seedPublications(3, "budget");
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget\nintrouvable");
+    const text = allSent();
+    expect(text).toContain("1. *budget* : 3 textes");
+    expect(text).toContain("2. *introuvable* : ⚠️ aucun texte");
+    expect(text).toContain("Répondez *Oui*");
+  });
+
+  it("adds every expression on Oui", async () => {
+    const user = await makeUserDoc();
+    const session = makeSession(await User.findById(user._id));
+    await runQuery(session, "budget\nclimat\nsanté");
+    sendSpy.mockClear();
+    await handleFollowUpMessage(session, "Oui");
+    const saved = await User.findById(user._id);
+    expect(saved?.followedMeta.map((m) => m.alertString)).toEqual([
+      "budget",
+      "climat",
+      "santé"
+    ]);
+    expect(allSent()).toContain("3 alertes enregistrées");
+  });
+
+  it("adds only the selected numbers", async () => {
+    const user = await makeUserDoc();
+    const session = makeSession(await User.findById(user._id));
+    await runQuery(session, "budget\nclimat\nsanté");
+    await handleFollowUpMessage(session, "3 1");
+    const saved = await User.findById(user._id);
+    expect(saved?.followedMeta.map((m) => m.alertString)).toEqual([
+      "budget",
+      "santé"
+    ]);
+  });
+
+  it("adds nothing on Non", async () => {
+    const user = await makeUserDoc();
+    const session = makeSession(await User.findById(user._id));
+    await runQuery(session, "budget\nclimat");
+    await handleFollowUpMessage(session, "Non");
+    const saved = await User.findById(user._id);
+    expect(saved?.followedMeta).toHaveLength(0);
+  });
+
+  it("re-asks on an unrecognised answer", async () => {
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget\nclimat");
+    sendSpy.mockClear();
+    await handleFollowUpMessage(session, "peut-etre");
+    expect(String(sendSpy.mock.calls[0][0])).toContain("n'a pas été reconnue");
+  });
+
+  it("skips already-followed expressions and numbers only the new ones", async () => {
+    const user = await makeUserDoc();
+    await user.addFollowedAlertString("budget");
+    const session = makeSession(await User.findById(user._id));
+    await runQuery(session, "Budget\nclimat");
+    const text = allSent();
+    expect(text).toContain("Déjà suivies (ignorées) :\n- *budget* ✅");
+    expect(text).toContain("1. *climat*");
+  });
+
+  it("stops without a question when every expression is already followed", async () => {
+    const user = await makeUserDoc();
+    await user.addFollowedAlertString("budget");
+    await user.addFollowedAlertString("climat");
+    const session = makeSession(await User.findById(user._id));
+    await runQuery(session, "budget\nclimat");
+    expect(allSent()).not.toContain("Répondez *Oui*");
+  });
+
+  it("reports expressions past the per-message cap", async () => {
+    const session = makeSession(await makeUserDoc());
+    const lines = Array.from({ length: 22 }, (_, i) => `mot${String(i)}`);
+    await runQuery(session, lines.join("\n"));
+    const text = allSent();
+    expect(text).toContain("20. *mot19*");
+    expect(text).toContain("- *mot21*");
+    expect(text).toContain("Renvoyez-les");
+  });
+
+  it("creates the user on confirmation when there is none", async () => {
+    const session = makeSession(null);
+    session.createUser = () => Promise.resolve();
+    await runQuery(session, "budget\nclimat");
+    await handleFollowUpMessage(session, "Oui");
+    expect(session.user?.followedMeta).toHaveLength(2);
+  });
+});

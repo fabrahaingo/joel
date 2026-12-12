@@ -22,6 +22,14 @@ import {
 import { askFollowUpQuestion } from "../entities/FollowUpManager.ts";
 import { handleReferenceAnswer } from "./ena.ts";
 import { logError } from "../utils/debugLogger.ts";
+import {
+  askBatchConfirmation,
+  BATCH_INSTRUCTIONS,
+  BATCH_MAX_ITEMS,
+  mapWithConcurrency,
+  parseBatchLines,
+  plural
+} from "../utils/batch.utils.ts";
 
 const isPersonAlreadyFollowed = (
   person: IPeople,
@@ -35,7 +43,12 @@ const isPersonAlreadyFollowed = (
 const SEARCH_PROMPT_TEXT = `Entrez le nom de la personne à rechercher, ou la référence du texte à parcourir.\\split
 Exemples:
 - *Edouard Philippe*
-- *JORFTEXT000052060473*`;
+- *JORFTEXT000052060473*
+
+Pour suivre plusieurs personnes d'un coup, écrivez un nom par ligne.`;
+
+// Each batch line is one JORFSearch API call.
+const PEOPLE_BATCH_SEARCH_CONCURRENCY = 2;
 
 const SEARCH_PROMPT_KEYBOARD: Keyboard = [
   [KEYBOARD_KEYS.PEOPLE_SEARCH_NEW.key],
@@ -51,7 +64,8 @@ export async function askSearchQuestion(session: ISession): Promise<void> {
   await askFollowUpQuestion(session, SEARCH_PROMPT_TEXT, handleSearchAnswer, {
     messageOptions: {
       keyboard: [[KEYBOARD_KEYS.MAIN_MENU.key]]
-    }
+    },
+    multiline: true
   });
 }
 
@@ -70,6 +84,22 @@ async function handleSearchAnswer(
     return true;
   }
 
+  if (trimmedAnswer.startsWith("/")) {
+    return false;
+  }
+
+  if (trimmedAnswer.includes("\n")) {
+    const batch = parseBatchLines(trimmedAnswer);
+    if (batch.items.length > 1) {
+      await handlePeopleBatch(session, batch.items, batch.overflow);
+      return true;
+    }
+    return await handleSearchAnswer(
+      session,
+      batch.items[0] ?? trimmedAnswer.replace(/\n+/g, " ")
+    );
+  }
+
   if (containsNumber(trimmedAnswer))
     return await handleReferenceAnswer(session, trimmedAnswer);
 
@@ -78,10 +108,6 @@ async function handleSearchAnswer(
     case KEYBOARD_KEYS.FOLLOW_UP_HISTORY.key.text:
     case KEYBOARD_KEYS.FOLLOW_UP_FOLLOW_MANUAL.key.text:
       return false;
-  }
-
-  if (trimmedAnswer.startsWith("/")) {
-    return false;
   }
 
   if (trimmedAnswer.split(" ").length < 2) {
@@ -442,3 +468,224 @@ export const manualFollowCommand = async (
     `Le suivi manuel a été ajouté à votre profil en tant que *${nomPrenom}* ✅`
   );
 };
+
+type PeopleBatchEntry =
+  | { kind: "invalid"; input: string }
+  | { kind: "unavailable"; input: string }
+  | {
+      kind: "found";
+      input: string;
+      nom: string;
+      prenom: string;
+      mentions: number;
+      alreadyFollowed: boolean;
+    }
+  | {
+      kind: "manual";
+      input: string;
+      prenomNom: string;
+      nomPrenom: string;
+      alreadyFollowed: boolean;
+    };
+
+type AddablePeopleEntry = Extract<
+  PeopleBatchEntry,
+  { kind: "found" | "manual" }
+>;
+
+async function resolvePeopleBatchEntry(
+  session: ISession,
+  input: string
+): Promise<PeopleBatchEntry> {
+  const nameSplit = cleanPeopleName(removeSpecialCharacters(input))
+    .split(" ")
+    .filter(Boolean);
+  if (containsNumber(input) || nameSplit.length < 2)
+    return { kind: "invalid", input };
+
+  const prenomNom = nameSplit.join(" ");
+  const JORFRes = await callJORFSearchPeople(
+    prenomNom,
+    session.messageApp,
+    keepTypingWhileRetrying(session)
+  );
+  if (JORFRes == null) return { kind: "unavailable", input };
+
+  if (JORFRes.length === 0) {
+    const nomPrenom = `${nameSplit.slice(1).join(" ")} ${nameSplit[0]}`;
+    return {
+      kind: "manual",
+      input,
+      prenomNom,
+      nomPrenom,
+      alreadyFollowed: session.user?.checkFollowedName(nomPrenom) ?? false
+    };
+  }
+
+  const { nom, prenom } = JORFRes[0];
+  let alreadyFollowed = false;
+  if (session.user != null) {
+    const people: IPeople | null = await People.findOne({ nom, prenom })
+      .collation({ locale: "fr", strength: 2 })
+      .lean();
+    alreadyFollowed =
+      people != null &&
+      isPersonAlreadyFollowed(people, session.user.followedPeople);
+  }
+  return {
+    kind: "found",
+    input,
+    nom,
+    prenom,
+    mentions: JORFRes.length,
+    alreadyFollowed
+  };
+}
+
+function peopleBatchEntryName(entry: AddablePeopleEntry): string {
+  return entry.kind === "found"
+    ? `${entry.prenom} ${entry.nom}`
+    : entry.prenomNom;
+}
+
+async function handlePeopleBatch(
+  session: ISession,
+  names: string[],
+  overflow: string[]
+): Promise<void> {
+  void session.sendMessage("Recherche en cours ...", {
+    forceNoKeyboard: true
+  });
+  session.sendTypingAction();
+
+  const entries = await mapWithConcurrency(
+    names,
+    PEOPLE_BATCH_SEARCH_CONCURRENCY,
+    (name) => resolvePeopleBatchEntry(session, name)
+  );
+
+  const addable: AddablePeopleEntry[] = [];
+  const alreadyFollowed: string[] = [];
+  const skipped: string[] = [];
+  for (const entry of entries) {
+    switch (entry.kind) {
+      case "invalid":
+        skipped.push(`*${entry.input}* : format invalide (Prénom Nom attendu)`);
+        break;
+      case "unavailable":
+        skipped.push(
+          `*${entry.input}* : recherche indisponible, réessayez plus tard`
+        );
+        break;
+      default:
+        if (entry.alreadyFollowed)
+          alreadyFollowed.push(peopleBatchEntryName(entry));
+        else addable.push(entry);
+    }
+  }
+
+  let text = "";
+  if (addable.length > 0) {
+    text +=
+      "Voici les personnes à suivre :\n\n" +
+      addable
+        .map((entry, i) => {
+          const detail =
+            entry.kind === "found"
+              ? plural(entry.mentions, "mention au JO", "mentions au JO")
+              : "introuvable au JO, suivi manuel des nominations à venir";
+          return `${String(i + 1)}. *${peopleBatchEntryName(entry)}* : ${detail}`;
+        })
+        .join("\n");
+  }
+  if (alreadyFollowed.length > 0) {
+    text +=
+      (text === "" ? "" : "\n\n") +
+      "Déjà suivies (ignorées) :" +
+      alreadyFollowed.map((name) => `\n- *${name}* ✅`).join("");
+  }
+  if (skipped.length > 0) {
+    text +=
+      (text === "" ? "" : "\n\n") +
+      "Non traitées :" +
+      skipped.map((line) => `\n- ${line}`).join("");
+  }
+  if (overflow.length > 0) {
+    text +=
+      `\n\nAu-delà de ${String(BATCH_MAX_ITEMS)} noms par envoi, les suivants n'ont pas été pris en compte :` +
+      overflow.map((name) => `\n- *${name}*`).join("") +
+      "\nRenvoyez-les dans un second message.";
+  }
+
+  if (addable.length === 0) {
+    await session.sendMessage(text, { keyboard: SEARCH_PROMPT_KEYBOARD });
+    return;
+  }
+
+  text += `\\split${BATCH_INSTRUCTIONS}`;
+
+  const sent = await askBatchConfirmation(
+    session,
+    text,
+    addable.length,
+    async (s, indexes) => {
+      await addBatchPeople(
+        s,
+        indexes.map((i) => addable[i])
+      );
+    }
+  );
+  if (!sent) {
+    await logError(
+      session.messageApp,
+      "Erreur dans search en envoyant le récapitulatif d'un suivi groupé"
+    );
+  }
+}
+
+async function addBatchPeople(
+  session: ISession,
+  entries: AddablePeopleEntry[]
+): Promise<void> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+    if (session.user == null) {
+      session.user = await User.findOrCreate(session);
+    }
+
+    const added: string[] = [];
+    for (const entry of entries) {
+      if (entry.kind === "found") {
+        const people = await People.findOrCreate({
+          nom: entry.nom,
+          prenom: entry.prenom
+        });
+        const isNew = await session.user.addFollowedPeople(people);
+        // A manual follow of the same person becomes a regular follow.
+        const nomPrenom = `${entry.nom} ${entry.prenom}`;
+        if (session.user.checkFollowedName(nomPrenom))
+          await session.user.removeFollowedName(nomPrenom);
+        if (isNew) {
+          added.push(`*${peopleBatchEntryName(entry)}*`);
+          session.log({ event: "/follow" });
+        }
+      } else if (await session.user.addFollowedName(entry.nomPrenom)) {
+        added.push(`*${entry.prenomNom}* (suivi manuel)`);
+        session.log({ event: "/follow-name" });
+      }
+    }
+
+    let text =
+      added.length > 0
+        ? `${plural(added.length, "personne suivie", "personnes suivies")} ✅` +
+          added.map((line) => `\n- ${line}`).join("")
+        : "Aucun nouveau suivi ajouté.";
+    const skippedCount = entries.length - added.length;
+    if (skippedCount > 0)
+      text += `\n\n${plural(skippedCount, "personne était déjà suivie", "personnes étaient déjà suivies")}.`;
+
+    await session.sendMessage(text, { keyboard: SEARCH_PROMPT_KEYBOARD });
+  } catch (error) {
+    await logError(session.messageApp, "Error in people batch follow", error);
+  }
+}
