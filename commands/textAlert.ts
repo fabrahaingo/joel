@@ -17,9 +17,20 @@ import {
   buildTextAlertKeywordSearchPlan,
   buildTextAlertSearchFilter
 } from "../utils/textAlertSearch.utils.ts";
+import {
+  askBatchConfirmation,
+  BATCH_INSTRUCTIONS,
+  BATCH_MAX_ITEMS,
+  mapWithConcurrency,
+  parseBatchLines,
+  plural
+} from "../utils/batch.utils.ts";
 
 const TEXT_ALERT_PROMPT =
-  "Quel texte souhaitez-vous rechercher ? Renseignez un mot ou une expression.";
+  "Quel texte souhaitez-vous rechercher ? Renseignez un mot ou une expression.\n\n" +
+  "Pour créer plusieurs alertes d'un coup, écrivez une expression par ligne.";
+
+const TEXT_ALERT_BATCH_SEARCH_CONCURRENCY = 3;
 
 const TEXT_RESULT_DISPLAY_LIMIT = 10;
 const TEXT_RESULT_SEARCH_LIMIT = 100;
@@ -73,7 +84,8 @@ function findFollowedAlertString(
 
 async function askTextAlertQuestion(session: ISession): Promise<void> {
   await askFollowUpQuestion(session, TEXT_ALERT_PROMPT, handleTextAlertAnswer, {
-    messageOptions: { keyboard: [[KEYBOARD_KEYS.MAIN_MENU.key]] }
+    messageOptions: { keyboard: [[KEYBOARD_KEYS.MAIN_MENU.key]] },
+    multiline: true
   });
 }
 
@@ -99,6 +111,19 @@ async function handleTextAlertAnswer(
     return false;
   }
 
+  const batch = parseBatchLines(trimmedAnswer);
+  if (batch.items.length > 1) {
+    await handleTextAlertBatch(session, batch.items, batch.overflow);
+    return true;
+  }
+  const alertString = batch.items[0] ?? trimmedAnswer;
+  return await handleSingleTextAlert(session, alertString);
+}
+
+async function handleSingleTextAlert(
+  session: ISession,
+  trimmedAnswer: string
+): Promise<boolean> {
   void session.sendMessage("Recherche en cours ...", {
     forceNoKeyboard: true
   });
@@ -316,6 +341,153 @@ async function handleTextAlertConfirmation(
     }
   );
   return true;
+}
+
+interface BatchAlertCandidate {
+  alertString: string;
+  search: { count: number; hasMore: boolean } | null;
+  similarFollow?: string;
+}
+
+function describeBatchAlertCandidate(candidate: BatchAlertCandidate): string {
+  let text = `*${candidate.alertString}* : `;
+  const { search } = candidate;
+  if (search == null) text += "recherche indisponible";
+  else if (search.hasMore)
+    text += `plus de ${String(TEXT_RESULT_SEARCH_LIMIT)} textes`;
+  else if (search.count === 0)
+    text += "⚠️ aucun texte (vérifiez l'orthographe)";
+  else text += plural(search.count, "texte", "textes");
+  if (candidate.similarFollow != null)
+    text += `, proche de votre alerte « ${candidate.similarFollow} »`;
+  return text;
+}
+
+async function handleTextAlertBatch(
+  session: ISession,
+  alertStrings: string[],
+  overflow: string[]
+): Promise<void> {
+  void session.sendMessage("Recherche en cours ...", {
+    forceNoKeyboard: true
+  });
+  session.sendTypingAction();
+
+  const yearsBack = getYearsBackSearch();
+  const startDate = new Date();
+  startDate.setFullYear(startDate.getFullYear() - yearsBack);
+
+  const alreadyFollowed: string[] = [];
+  const pending: { alertString: string; similarFollow?: string }[] = [];
+  for (const alertString of alertStrings) {
+    const { existingFollow, compatibleFollow } =
+      session.user == null
+        ? {}
+        : findFollowedAlertString(session.user, alertString);
+    if (existingFollow != null) alreadyFollowed.push(existingFollow);
+    else pending.push({ alertString, similarFollow: compatibleFollow });
+  }
+
+  const candidates: BatchAlertCandidate[] = await mapWithConcurrency(
+    pending,
+    TEXT_ALERT_BATCH_SEARCH_CONCURRENCY,
+    async (item) => {
+      const result = await searchRecentPublicationsByKeywords(
+        session.messageApp,
+        item.alertString,
+        startDate
+      );
+      return {
+        ...item,
+        search:
+          result == null
+            ? null
+            : { count: result.publications.length, hasMore: result.hasMore }
+      };
+    }
+  );
+
+  let text = "";
+  if (candidates.length > 0) {
+    text +=
+      `Voici les alertes à créer, avec le nombre de textes correspondants publiés depuis ${String(yearsBack)} an${yearsBack > 1 ? "s" : ""} :\n\n` +
+      candidates
+        .map(
+          (candidate, i) =>
+            `${String(i + 1)}. ${describeBatchAlertCandidate(candidate)}`
+        )
+        .join("\n");
+  }
+  if (alreadyFollowed.length > 0) {
+    text +=
+      (text === "" ? "" : "\n\n") +
+      "Déjà suivies (ignorées) :" +
+      alreadyFollowed.map((a) => `\n- *${a}* ✅`).join("");
+  }
+  if (overflow.length > 0) {
+    text +=
+      `\n\nAu-delà de ${String(BATCH_MAX_ITEMS)} expressions par envoi, les suivantes n'ont pas été prises en compte :` +
+      overflow.map((a) => `\n- *${a}*`).join("") +
+      "\nRenvoyez-les dans un second message.";
+  }
+
+  if (candidates.length === 0) {
+    await session.sendMessage(text, {
+      keyboard: [[KEYBOARD_KEYS.TEXT_SEARCH.key], [KEYBOARD_KEYS.MAIN_MENU.key]]
+    });
+    return;
+  }
+
+  text += `\\split${BATCH_INSTRUCTIONS}`;
+
+  const sent = await askBatchConfirmation(
+    session,
+    text,
+    candidates.length,
+    async (s, indexes) => {
+      await addBatchTextAlerts(
+        s,
+        indexes.map((i) => candidates[i].alertString)
+      );
+    }
+  );
+  if (!sent) {
+    await logError(
+      session.messageApp,
+      "Erreur dans textAlert en envoyant le récapitulatif d'un ajout groupé"
+    );
+  }
+}
+
+async function addBatchTextAlerts(
+  session: ISession,
+  alertStrings: string[]
+): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
+  if (session.user == null) {
+    session.user = await User.findOrCreate(session);
+  }
+
+  const added: string[] = [];
+  for (const alertString of alertStrings) {
+    if (await session.user.addFollowedAlertString(alertString)) {
+      added.push(alertString);
+      session.log({ event: "/follow-meta" });
+    }
+  }
+
+  let text =
+    added.length > 0
+      ? `${plural(added.length, "alerte enregistrée", "alertes enregistrées")} ✅` +
+        added.map((a) => `\n- *${a}*`).join("")
+      : "Aucune nouvelle alerte enregistrée.";
+  const skipped = alertStrings.length - added.length;
+  if (skipped > 0)
+    text += `\n\n${plural(skipped, "alerte était déjà suivie", "alertes étaient déjà suivies")}.`;
+
+  await session.sendMessage(text, {
+    keyboard: [[KEYBOARD_KEYS.TEXT_SEARCH.key], [KEYBOARD_KEYS.MAIN_MENU.key]]
+  });
 }
 
 export const textAlertCommand = async (session: ISession): Promise<void> => {
