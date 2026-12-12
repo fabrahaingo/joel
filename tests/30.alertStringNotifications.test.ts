@@ -99,6 +99,28 @@ describe("notifyAlertStringUpdates — early exits", () => {
   });
 });
 
+describe("notifyAlertStringUpdates — matching", () => {
+  it("matches an accented, mixed-case alert shared by several users", async () => {
+    const alert = "DÉCRET Budgét";
+    const follow = () => [
+      { alertString: alert, lastUpdate: new Date("2020-01-01") }
+    ];
+    await makeUser({ followedMeta: follow() });
+    await makeUser({ followedMeta: follow() });
+    await notifyAlertStringUpdates(
+      [pub(), pub({ id: "JORFTEXT0002", title: "Arrêté sans rapport" })],
+      ["Telegram"],
+      opts,
+      new Date()
+    );
+    expect(sendMessageSpy).toHaveBeenCalledTimes(2);
+    for (const call of sendMessageSpy.mock.calls as unknown as unknown[][]) {
+      expect(String(call[1])).toContain("Décret budget 2026");
+      expect(String(call[1])).not.toContain("Arrêté sans rapport");
+    }
+  });
+});
+
 describe("notifyAlertStringUpdates — send + lastUpdate", () => {
   it("sends a matched alert and bumps lastUpdate", async () => {
     const user = await makeUser();

@@ -13,7 +13,11 @@ import {
   formatDuration,
   timeDaysBetweenDates
 } from "../utils/date.utils.ts";
-import { fuzzyIncludes, getSplitTextMessageSize } from "../utils/text.utils.ts";
+import {
+  fuzzyIncludesNormalized,
+  getSplitTextMessageSize,
+  normalizeFrenchText
+} from "../utils/text.utils.ts";
 import {
   NotificationTask,
   dispatchTasksToMessageApps
@@ -75,14 +79,46 @@ export async function notifyAlertStringUpdates(
 
   const userUpdateTasks: NotificationTask<string, JORFSearchPublication>[] = [];
 
+  // Normalized once per run: matching is users × alerts × records, and many
+  // users share the same alert strings.
+  const normalizedRecords = metaRecords.map((record) => {
+    const normalizedTitle = normalizeFrenchText(record.title);
+    return {
+      record,
+      normalizedTitle,
+      titleWords: normalizedTitle.split(" ").filter(Boolean)
+    };
+  });
+  const normalizedAlerts = new Map<
+    string,
+    { normalized: string; words: string[] }
+  >();
+  const getNormalizedAlert = (alertString: string) => {
+    let entry = normalizedAlerts.get(alertString);
+    if (entry === undefined) {
+      const normalized = normalizeFrenchText(alertString);
+      entry = { normalized, words: normalized.split(" ").filter(Boolean) };
+      normalizedAlerts.set(alertString, entry);
+    }
+    return entry;
+  };
+
   for (const user of usersFollowingAlerts) {
     const newAlertUpdates = new Map<string, JORFSearchPublication[]>();
 
     for (const follow of user.followedMeta) {
       if (!follow.alertString) continue;
-      const updatesForAlert = metaRecords.filter((record) =>
-        fuzzyIncludes(record.title, follow.alertString)
-      );
+      const alert = getNormalizedAlert(follow.alertString);
+      const updatesForAlert = normalizedRecords
+        .filter((entry) =>
+          fuzzyIncludesNormalized(
+            entry.normalizedTitle,
+            alert.normalized,
+            entry.titleWords,
+            alert.words
+          )
+        )
+        .map((entry) => entry.record);
 
       const lastUpdate = follow.lastUpdate;
       const dateFilteredUpdates = updatesForAlert.filter((record) => {
