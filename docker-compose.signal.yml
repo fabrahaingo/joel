@@ -2,7 +2,7 @@
 # Used both locally and as the Coolify deploy unit.
 services:
   signalapi:
-    image: bbernhard/signal-cli-rest-api:latest
+    image: bbernhard/signal-cli-rest-api:0.102
     environment:
       - MODE=json-rpc # persistent daemon; enables the WebSocket receive endpoint
     # signal-cli-rest-api has no authentication: anyone who reaches it can send
