@@ -119,6 +119,25 @@ describe("processMessage", () => {
     expect(spies.defaultCommand).not.toHaveBeenCalled();
   });
 
+  it("hands follow-ups the message with its lines, trimmed and CRLF-normalised", async () => {
+    await processMessage(
+      makeSession(),
+      "  marchés  publics \r\n\r\n numérique\n"
+    );
+    expect(spies.handleFollowUp).toHaveBeenCalledWith(
+      expect.anything(),
+      "marchés publics\nnumérique"
+    );
+  });
+
+  it("joins lines with a space for regex commands", async () => {
+    await processMessage(makeSession(), "Suivre Jean\nDupont");
+    expect(spies.followCommand).toHaveBeenCalledWith(
+      expect.anything(),
+      "Suivre Jean Dupont"
+    );
+  });
+
   it("routes a regex command", async () => {
     await processMessage(makeSession(), "/stats");
     expect(spies.statsCommand).toHaveBeenCalled();

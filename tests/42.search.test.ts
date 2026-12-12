@@ -356,3 +356,90 @@ describe("manualFollowCommand", () => {
     expect(String(sendSpy.mock.calls.at(-1)?.[0])).toContain("suivi manuel");
   });
 });
+
+describe("batch people follow (one name per line)", () => {
+  const allSent = () => sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
+  const runBatch = async (session: ISession, answer: string) => {
+    await searchCommand(session);
+    sendSpy.mockClear();
+    await handleFollowUpMessage(session, answer);
+  };
+
+  beforeEach(() => {
+    callPeopleSpy.mockImplementation((name: string) => {
+      if (name === "Jean Dupont") return Promise.resolve([rec(), rec()]);
+      if (name === "Marie Curie")
+        return Promise.resolve([rec({ nom: "Curie", prenom: "Marie" })]);
+      if (name === "Hors Ligne") return Promise.resolve(null);
+      return Promise.resolve([]);
+    });
+  });
+
+  it("summarises found, manual, invalid and unavailable lines", async () => {
+    const session = makeSession(await makeUserDoc());
+    await runBatch(
+      session,
+      "Jean Dupont\nPaul Inconnu\nDupont\nJORFTEXT000123 X\nHors Ligne"
+    );
+    const text = allSent();
+    expect(text).toContain("1. *Jean Dupont* : 2 mentions au JO");
+    expect(text).toContain("2. *Paul Inconnu* : introuvable au JO");
+    expect(text).toContain("*Dupont* : format invalide");
+    expect(text).toContain("*JORFTEXT000123 X* : format invalide");
+    expect(text).toContain("*Hors Ligne* : recherche indisponible");
+    expect(refAnswerSpy).not.toHaveBeenCalled();
+  });
+
+  it("follows found people and adds manual follows on Oui", async () => {
+    const user = await makeUserDoc();
+    const session = makeSession(await User.findById(user._id));
+    await runBatch(session, "Jean Dupont\nPaul Inconnu\nMarie Curie");
+    sendSpy.mockClear();
+    await handleFollowUpMessage(session, "Oui");
+    const saved = await User.findById(user._id);
+    expect(saved?.followedPeople).toHaveLength(2);
+    expect(saved?.followedNames).toEqual(["Inconnu Paul"]);
+    expect(allSent()).toContain("3 personnes suivies");
+  });
+
+  it("follows only the selected numbers", async () => {
+    const user = await makeUserDoc();
+    const session = makeSession(await User.findById(user._id));
+    await runBatch(session, "Jean Dupont\nPaul Inconnu");
+    await handleFollowUpMessage(session, "2");
+    const saved = await User.findById(user._id);
+    expect(saved?.followedPeople).toHaveLength(0);
+    expect(saved?.followedNames).toEqual(["Inconnu Paul"]);
+  });
+
+  it("lists already-followed people as ignored", async () => {
+    const user = await makeUserDoc();
+    const people = await People.findOrCreate({ nom: "Dupont", prenom: "Jean" });
+    await user.addFollowedPeople(people);
+    await user.addFollowedName("Inconnu Paul");
+    const session = makeSession(await User.findById(user._id));
+    await runBatch(session, "Jean Dupont\nPaul Inconnu\nMarie Curie");
+    const text = allSent();
+    expect(text).toContain("- *Jean Dupont* ✅");
+    expect(text).toContain("- *Paul Inconnu* ✅");
+    expect(text).toContain("1. *Marie Curie*");
+  });
+
+  it("turns a manual follow into a regular follow once the person is on the JO", async () => {
+    const user = await makeUserDoc();
+    await user.addFollowedName("Dupont Jean");
+    const session = makeSession(await User.findById(user._id));
+    await runBatch(session, "Jean Dupont\nMarie Curie");
+    await handleFollowUpMessage(session, "Oui");
+    const saved = await User.findById(user._id);
+    expect(saved?.followedPeople).toHaveLength(2);
+    expect(saved?.followedNames).toHaveLength(0);
+  });
+
+  it("keeps the single-name flow for a one-line answer", async () => {
+    const session = makeSession(await makeUserDoc());
+    await runBatch(session, "Jean Dupont\n");
+    expect(allSent()).not.toContain("Répondez *Oui*");
+    expect(callPeopleSpy).toHaveBeenCalledTimes(1);
+  });
+});

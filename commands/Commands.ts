@@ -38,16 +38,22 @@ export async function processMessage(
   msg: string,
   options?: { isFirstMessage?: boolean }
 ): Promise<void> {
-  // remove all spaces and replace them with a single space
-  const cleanMsg = sanitizeUserInput(
+  // Lines are kept (trimmed, blank ones dropped, inner spaces collapsed) so
+  // follow-ups registered with `multiline` can read one entry per line.
+  const multilineMsg = sanitizeUserInput(
     msg
       .trim()
       .normalize("NFKC")
-      .replace(/ +/g, " ")
-      .replace(/[\\~*_\r\n]+/g, "") // replace all markdown artefacts
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\\~*_]+/g, "") // markdown artefacts
+      .split("\n")
+      .map((line) => line.replace(/[ \t]+/g, " ").trim())
+      .filter((line) => line.length > 0)
+      .join("\n")
   );
+  const cleanMsg = multilineMsg.replace(/\n/g, " ");
 
-  const firstLine = cleanMsg.split("\n")[0];
+  const firstLine = multilineMsg.split("\n")[0];
 
   // Look through all keyboard keys to find a match
   for (const keyboardKey of Object.values(KEYBOARD_KEYS)) {
@@ -65,7 +71,7 @@ export async function processMessage(
     }
   }
 
-  if (await handleFollowUpMessage(session, cleanMsg)) return;
+  if (await handleFollowUpMessage(session, multilineMsg)) return;
   clearFollowUp(session);
 
   for (const command of commands) {
