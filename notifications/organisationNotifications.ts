@@ -24,6 +24,8 @@ import { getJORFSearchLinkOrganisation } from "../utils/JORFSearch.utils.ts";
 import umami, { UmamiNotificationData } from "../utils/umami.ts";
 import {
   NotificationTask,
+  RETROACTIVE_HEADER,
+  RetroactiveScope,
   dispatchTasksToMessageApps
 } from "./notificationDispatch.ts";
 import {
@@ -80,7 +82,8 @@ export async function notifyOrganisationsUpdates(
   // steps over a day whose records were never seen. Kept apart from
   // `windowNow`: rewinding the 24h-window clock would let WhatsApp sends slip
   // outside their re-engagement window.
-  coverageCursor: Date = windowNow
+  coverageCursor: Date = windowNow,
+  retroactive?: RetroactiveScope
 ) {
   const updatedOrgsWikidataIdSet = new Set<WikidataId>(
     allUpdatedRecords
@@ -157,16 +160,19 @@ export async function notifyOrganisationsUpdates(
     const newUserOrganisationsUpdates = new Map<WikidataId, JORFSearchItem[]>();
 
     user.followedOrganisations
-      .filter((orgFollow) =>
-        updatedOrganisationsbyIdMap.has(orgFollow.wikidataId)
+      .filter(
+        (orgFollow) =>
+          updatedOrganisationsbyIdMap.has(orgFollow.wikidataId) &&
+          (retroactive?.keys?.has(orgFollow.wikidataId) ?? true)
       )
       .forEach((orgFollow) => {
         const dateFilteredUserOrgUpdates: JORFSearchItem[] = (
           updatedOrganisationsbyIdMap.get(orgFollow.wikidataId) ?? []
         ).filter(
           (record: JORFSearchItem) =>
+            retroactive != null ||
             JORFtoDate(record.source_date).getTime() >
-            orgFollow.lastUpdate.getTime()
+              orgFollow.lastUpdate.getTime()
         );
         if (dateFilteredUserOrgUpdates.length > 0)
           newUserOrganisationsUpdates.set(
@@ -229,7 +235,8 @@ export async function notifyOrganisationsUpdates(
           task.userId,
           task.userInfo.messageApp,
           "organisation",
-          notificationSources
+          notificationSources,
+          retroactive != null ? [...task.updatedRecordsMap.keys()] : undefined
         );
 
         if (!task.userInfo.waitingReengagement) {
@@ -328,9 +335,10 @@ export async function notifyOrganisationsUpdates(
         task.updatedRecordsMap,
         orgNameById,
         messageAppsOptions,
-        now
+        now,
+        retroactive != null
       );
-      if (!messageSent) return;
+      if (!messageSent || retroactive != null) return;
 
       const res = await User.updateOne(
         {
@@ -368,12 +376,14 @@ export async function sendOrganisationUpdate(
   orgNameById: Map<WikidataId, string>,
   messageAppsOptions: ExternalMessageOptions,
   // Run-wide clock from the notification path; forwarded to the WH guard.
-  windowNow?: Date
+  windowNow?: Date,
+  retroactive = false
 ): Promise<boolean> {
   if (organisationsUpdateRecordsMap.size === 0) return true;
 
-  let notification_text =
-    "📢 Nouvelles publications parmi les organisations que suivez :\n\n";
+  let notification_text = retroactive
+    ? `${RETROACTIVE_HEADER} parmi les organisations que vous suivez :\n\n`
+    : "📢 Nouvelles publications parmi les organisations que suivez :\n\n";
 
   const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
 
@@ -462,7 +472,8 @@ export async function sendOrganisationUpdate(
     event: "/notification-update-organisation",
     messageApp: userInfo.messageApp,
     notificationData: notifData,
-    hasAccount: true
+    hasAccount: true,
+    payload: { retroactive }
   });
   return true;
 }

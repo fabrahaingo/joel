@@ -146,6 +146,10 @@ const UserSchema = new Schema<IUser, UserModel>(
           },
           items_nb: {
             type: Number
+          },
+          retroactiveKeys: {
+            type: [String],
+            default: undefined
           }
         }
       ],
@@ -674,7 +678,8 @@ UserSchema.static(
     userId: Types.ObjectId,
     messageApp: MessageApp,
     notificationType: NotificationType,
-    notificationSources: Map<JORFReference, number>
+    notificationSources: Map<JORFReference, number>,
+    retroactiveKeys?: string[]
   ): Promise<void> {
     const source_ids: JORFReference[] = [];
     let items_nb = 0;
@@ -711,7 +716,8 @@ UserSchema.static(
       notificationType,
       source_ids,
       insertDate: now,
-      items_nb
+      items_nb,
+      ...(retroactiveKeys != null ? { retroactiveKeys } : {})
     };
 
     // Build the full list (oldest first, new batch is newest) and walk it

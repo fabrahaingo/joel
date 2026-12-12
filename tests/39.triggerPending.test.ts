@@ -1,11 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import mongoose from "mongoose";
 
-const { logErrorSpy, callRefSpy, notifyAllSpy } = vi.hoisted(() => ({
-  logErrorSpy: vi.fn(() => Promise.resolve()),
-  callRefSpy: vi.fn(),
-  notifyAllSpy: vi.fn(() => Promise.resolve([] as string[]))
-}));
+const { logErrorSpy, callRefSpy, notifyAllSpy, notifyPeopleSpy, notifyOrgSpy } =
+  vi.hoisted(() => ({
+    logErrorSpy: vi.fn(() => Promise.resolve()),
+    callRefSpy: vi.fn(),
+    notifyAllSpy: vi.fn(() => Promise.resolve([] as string[])),
+    notifyPeopleSpy: vi.fn(() => Promise.resolve()),
+    notifyOrgSpy: vi.fn(() => Promise.resolve())
+  }));
 
 vi.mock("../utils/debugLogger.ts", () => ({ logError: logErrorSpy }));
 vi.mock("../utils/umami.ts", () => ({
@@ -18,6 +21,12 @@ vi.mock("../utils/JORFSearch.utils.ts", async (importActual) => {
 });
 vi.mock("../notifications/runNotificationProcess.ts", () => ({
   notifyAllFollows: notifyAllSpy
+}));
+vi.mock("../notifications/peopleNotifications.ts", () => ({
+  notifyPeopleUpdates: notifyPeopleSpy
+}));
+vi.mock("../notifications/organisationNotifications.ts", () => ({
+  notifyOrganisationsUpdates: notifyOrgSpy
 }));
 
 import User, { USER_SCHEMA_VERSION } from "../models/User.ts";
@@ -277,5 +286,116 @@ describe("triggerPendingNotifications", () => {
     const refreshed = await User.findById(user._id);
     expect(refreshed?.pendingNotifications.length).toBe(1);
     expect(logErrorSpy).toHaveBeenCalled();
+  });
+});
+
+describe("triggerPendingNotifications: retroactive batches", () => {
+  const refItem = (ref: string): JORFSearchItem => ({
+    ...item(),
+    source_id: ref
+  });
+  const batch = (
+    notificationType: "people" | "organisation" | "function",
+    source_ids: string[],
+    retroactiveKeys?: string[]
+  ) => ({
+    notificationType,
+    source_ids,
+    insertDate: new Date(),
+    items_nb: source_ids.length,
+    ...(retroactiveKeys ? { retroactiveKeys } : {})
+  });
+
+  beforeEach(() => {
+    // Drops "once" values an earlier test queued but never consumed.
+    callRefSpy.mockReset();
+    notifyAllSpy.mockReset();
+    notifyAllSpy.mockResolvedValue([]);
+    callRefSpy.mockImplementation((ref: string) =>
+      Promise.resolve([refItem(ref)])
+    );
+  });
+
+  it("replays them in retroactive mode, apart from the regular batches", async () => {
+    const user = await userWithPending([
+      batch("people", ["NORMAL"]),
+      batch("people", ["RP1", "RP2"], ["p1"]),
+      batch("people", ["RP3"], ["p2"]),
+      batch("organisation", ["RO"], ["Q1"])
+    ]);
+
+    await triggerPendingNotifications(makeSession(user));
+
+    const regularItems = (
+      notifyAllSpy.mock.calls[0] as unknown[]
+    )[0] as JORFSearchItem[];
+    expect(regularItems.map((i) => i.source_id)).toEqual(["NORMAL"]);
+
+    expect(notifyPeopleSpy).toHaveBeenCalledTimes(1);
+    const peopleArgs = notifyPeopleSpy.mock.calls[0] as unknown[];
+    expect(
+      (peopleArgs[0] as JORFSearchItem[]).map((i) => i.source_id).sort()
+    ).toEqual(["RP1", "RP2", "RP3"]);
+    expect(peopleArgs[1]).toEqual(["Telegram"]);
+    expect(peopleArgs[4]).toEqual([user._id]);
+    expect(peopleArgs[5]).toBe(true);
+    expect([...(peopleArgs[7] as { keys: Set<string> }).keys].sort()).toEqual([
+      "p1",
+      "p2"
+    ]);
+
+    expect(notifyOrgSpy).toHaveBeenCalledTimes(1);
+    const orgArgs = notifyOrgSpy.mock.calls[0] as unknown[];
+    expect((orgArgs[0] as JORFSearchItem[]).map((i) => i.source_id)).toEqual([
+      "RO"
+    ]);
+    expect([...(orgArgs[7] as { keys: Set<string> }).keys]).toEqual(["Q1"]);
+
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.pendingNotifications).toEqual([]);
+  });
+
+  it("does not call the retroactive handlers without retroactive batches", async () => {
+    const user = await userWithPending([batch("people", ["NORMAL"])]);
+    await triggerPendingNotifications(makeSession(user));
+    expect(notifyPeopleSpy).not.toHaveBeenCalled();
+    expect(notifyOrgSpy).not.toHaveBeenCalled();
+  });
+
+  it("treats keys on another notification type as a regular batch", async () => {
+    const user = await userWithPending([batch("function", ["F1"], ["tag"])]);
+    await triggerPendingNotifications(makeSession(user));
+    const regularItems = (
+      notifyAllSpy.mock.calls[0] as unknown[]
+    )[0] as JORFSearchItem[];
+    expect(regularItems.map((i) => i.source_id)).toEqual(["F1"]);
+    expect(notifyPeopleSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pile when a retroactive delivery throws", async () => {
+    const user = await userWithPending([batch("people", ["RP1"], ["p1"])]);
+    notifyPeopleSpy.mockRejectedValueOnce(new Error("boom"));
+
+    await triggerPendingNotifications(makeSession(user));
+
+    expect(logErrorSpy).toHaveBeenCalledWith(
+      "Telegram",
+      expect.stringContaining("retroactive people"),
+      expect.any(Error)
+    );
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.pendingNotifications).toHaveLength(1);
+    expect(refreshed?.waitingReengagement).toBe(true);
+  });
+
+  it("keeps the pile when a retroactive ref cannot be fetched", async () => {
+    const user = await userWithPending([batch("people", ["RP1"], ["p1"])]);
+    callRefSpy.mockResolvedValueOnce(null);
+
+    await triggerPendingNotifications(makeSession(user));
+
+    expect(notifyPeopleSpy).not.toHaveBeenCalled();
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.pendingNotifications).toHaveLength(1);
   });
 });

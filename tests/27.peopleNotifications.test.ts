@@ -22,6 +22,7 @@ vi.mock("../utils/umami.ts", () => ({
 vi.mock("../utils/debugLogger.ts", () => ({ logError: logErrorSpy }));
 
 import User, { USER_SCHEMA_VERSION } from "../models/User.ts";
+import umami from "../utils/umami.ts";
 
 // The follow no longer exists: $max matched nothing to raise.
 const ZERO_UPDATE = { matchedCount: 0, modifiedCount: 0 } as unknown as Awaited<
@@ -387,5 +388,154 @@ describe("notifyPeopleUpdates — coverage cursor", () => {
 
     const refreshed = await User.findById(user._id);
     expect(refreshed?.followedPeople[0].lastUpdate).toEqual(ahead);
+  });
+});
+
+describe("notifyPeopleUpdates: retroactive mode", () => {
+  const RECENT = new Date("2026-07-01");
+  const oldRecord = () => record({ source_date: "2026-03-01" });
+  const umamiPayloads = () =>
+    vi
+      .mocked(umami.logAsync)
+      .mock.calls.map(
+        (c) => (c[0] as { event: string; payload?: unknown }).payload
+      );
+
+  it("delivers records older than the follow's lastUpdate", async () => {
+    const person = await makePerson();
+    await makeUser(person._id, {
+      followedPeople: [{ peopleId: person._id, lastUpdate: RECENT }]
+    });
+
+    await notifyPeopleUpdates(
+      [oldRecord()],
+      ["Telegram"],
+      opts,
+      new Date(),
+      undefined,
+      false,
+      new Date(),
+      {}
+    );
+
+    expect(sendMessageSpy).toHaveBeenCalledTimes(1);
+    const text = String((sendMessageSpy.mock.calls[0] as unknown[])[1]);
+    expect(text).toContain("a posteriori");
+    expect(umamiPayloads()).toContainEqual({ retroactive: true });
+  });
+
+  it("keeps filtering those records out in normal mode", async () => {
+    const person = await makePerson();
+    await makeUser(person._id, {
+      followedPeople: [{ peopleId: person._id, lastUpdate: RECENT }]
+    });
+
+    await notifyPeopleUpdates([oldRecord()], ["Telegram"], opts, new Date());
+
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+  });
+
+  it("tags normal notifications as not retroactive", async () => {
+    const person = await makePerson();
+    await makeUser(person._id);
+
+    await notifyPeopleUpdates([record()], ["Telegram"], opts, new Date());
+
+    const text = String((sendMessageSpy.mock.calls[0] as unknown[])[1]);
+    expect(text).not.toContain("a posteriori");
+    expect(umamiPayloads()).toContainEqual({ retroactive: false });
+  });
+
+  it("does not advance the follow's lastUpdate", async () => {
+    const person = await makePerson();
+    const user = await makeUser(person._id, {
+      followedPeople: [{ peopleId: person._id, lastUpdate: RECENT }]
+    });
+
+    await notifyPeopleUpdates(
+      [oldRecord()],
+      ["Telegram"],
+      opts,
+      new Date(),
+      undefined,
+      false,
+      new Date(),
+      {}
+    );
+
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.followedPeople[0].lastUpdate.getTime()).toBe(
+      RECENT.getTime()
+    );
+  });
+
+  it("only reaches the follows named in keys", async () => {
+    const jean = await makePerson("Dupont", "Jean");
+    const marie = await makePerson("Martin", "Marie");
+    await makeUser(jean._id);
+    await makeUser(marie._id);
+
+    await notifyPeopleUpdates(
+      [oldRecord(), record({ nom: "Martin", prenom: "Marie" })],
+      ["Telegram"],
+      opts,
+      new Date(),
+      undefined,
+      false,
+      new Date(),
+      { keys: new Set([jean._id.toString()]) }
+    );
+
+    expect(sendMessageSpy).toHaveBeenCalledTimes(1);
+    const text = String((sendMessageSpy.mock.calls[0] as unknown[])[1]);
+    expect(text).toContain("Jean Dupont");
+    expect(text).not.toContain("Marie Martin");
+  });
+
+  it("stashes retroactive records as pending for an expired WhatsApp user", async () => {
+    const person = await makePerson();
+    const user = await makeUser(person._id, {
+      messageApp: "WhatsApp",
+      waitingReengagement: false,
+      followedPeople: [{ peopleId: person._id, lastUpdate: RECENT }]
+    });
+
+    await notifyPeopleUpdates(
+      [oldRecord()],
+      ["WhatsApp"],
+      opts,
+      new Date(Date.now() + 25 * HOUR),
+      undefined,
+      false,
+      new Date(),
+      {}
+    );
+
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.pendingNotifications[0].source_ids).toEqual([
+      "JORFTEXT0001"
+    ]);
+    expect(refreshed?.pendingNotifications[0].retroactiveKeys).toEqual([
+      person._id.toString()
+    ]);
+  });
+
+  it("stores regular pending batches without retroactive keys", async () => {
+    const person = await makePerson();
+    const user = await makeUser(person._id, {
+      messageApp: "WhatsApp",
+      waitingReengagement: false
+    });
+
+    await notifyPeopleUpdates(
+      [record()],
+      ["WhatsApp"],
+      opts,
+      new Date(Date.now() + 25 * HOUR)
+    );
+
+    const refreshed = await User.findById(user._id).lean();
+    expect(refreshed?.pendingNotifications[0].retroactiveKeys).toBeUndefined();
   });
 });

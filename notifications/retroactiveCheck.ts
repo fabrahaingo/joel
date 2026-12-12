@@ -1,0 +1,379 @@
+import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
+import { ExternalMessageOptions } from "../entities/Session.ts";
+import People from "../models/People.ts";
+import RetroactiveCheck, {
+  IRetroactiveCheck,
+  RetroactiveCheckKind
+} from "../models/RetroactiveCheck.ts";
+import User from "../models/User.ts";
+import { MessageApp } from "../types.ts";
+import { JORFtoDate } from "../utils/date.utils.ts";
+import { logWarningForApps } from "../utils/debugLogger.ts";
+import {
+  callJORFSearchOrganisation,
+  callJORFSearchPeople
+} from "../utils/JORFSearch.utils.ts";
+import { jorfSearchHealth } from "../utils/jorfSearchHealth.ts";
+import umami from "../utils/umami.ts";
+import { notifyOrganisationsUpdates } from "./organisationNotifications.ts";
+import { notifyPeopleUpdates } from "./peopleNotifications.ts";
+
+/*
+ * JORFSearch edits records after publication (mostly to fix a defective name)
+ * without any signal, and the daily run only fetches records by publication
+ * day, so such a record never reaches the followers of the entity it now
+ * belongs to. Each run re-reads the full JORFSearch history of a small,
+ * rotating share of the followed people and organisations and notifies the
+ * records that appeared since that app's previous check.
+ */
+
+const DEFAULT_DAILY_SHARE = 0.01;
+const DEFAULT_MAX_PER_RUN = 20;
+
+export interface RetroactiveCheckSettings {
+  // Share of the followed entities of each kind checked per run: 0.01 rotates
+  // through all of them in 100 runs. 0 disables the check.
+  dailyShare: number;
+  // Upper bound on JORFSearch lookups per kind and per run.
+  maxPerRun: number;
+}
+
+function parseSetting(
+  raw: string | undefined,
+  fallback: number,
+  isValid: (n: number) => boolean
+): number {
+  if (raw == null || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && isValid(parsed) ? parsed : fallback;
+}
+
+export function readRetroactiveCheckSettings(
+  env: NodeJS.ProcessEnv = process.env
+): RetroactiveCheckSettings {
+  return {
+    dailyShare: parseSetting(
+      env.RETROACTIVE_CHECK_DAILY_SHARE,
+      DEFAULT_DAILY_SHARE,
+      (n) => n >= 0 && n <= 1
+    ),
+    maxPerRun: parseSetting(
+      env.RETROACTIVE_CHECK_MAX_PER_RUN,
+      DEFAULT_MAX_PER_RUN,
+      (n) => Number.isInteger(n) && n >= 0
+    )
+  };
+}
+
+/**
+ * Number of entities to check this run. `capped` is set when `maxPerRun` is
+ * what limits it, i.e. a full rotation takes longer than `1 / dailyShare` runs.
+ */
+export function retroactiveCheckBudget(
+  followedCount: number,
+  settings: RetroactiveCheckSettings
+): { budget: number; wanted: number; capped: boolean } {
+  if (followedCount === 0 || settings.dailyShare === 0) {
+    return { budget: 0, wanted: 0, capped: false };
+  }
+  const wanted = Math.ceil(followedCount * settings.dailyShare);
+  const budget = Math.min(wanted, settings.maxPerRun);
+  return { budget, wanted, capped: budget < wanted };
+}
+
+/**
+ * Splits one entity's current JORFSearch history against what is known of it.
+ *
+ * A record is notified when all of these hold:
+ * - it was first seen after `app`'s previous check (now, or by another app),
+ * - it is dated before that check, so the daily run already had its chance
+ *   to fetch it and later records are left to the daily run,
+ * - it is not part of this run's daily records, which notify it already.
+ */
+export function selectRetroactiveRecords(
+  items: JORFSearchItem[],
+  state: Pick<IRetroactiveCheck, "baselineAt" | "seen" | "checkedAt">,
+  app: MessageApp,
+  now: Date,
+  dailySourceIds: ReadonlySet<string>
+): { records: JORFSearchItem[]; newIds: string[] } {
+  const firstSeen = new Map<string, number>();
+  for (const { id, at } of state.seen) {
+    const t = new Date(at).getTime();
+    const known = firstSeen.get(id);
+    if (known === undefined || t < known) firstSeen.set(id, t);
+  }
+
+  const previousCheck = new Date(
+    state.checkedAt[app] ?? state.baselineAt
+  ).getTime();
+
+  const newIds = [...new Set(items.map((i) => i.source_id))].filter(
+    (id) => !firstSeen.has(id)
+  );
+
+  const records = items.filter((item) => {
+    const seenAt = firstSeen.get(item.source_id) ?? now.getTime();
+    return (
+      seenAt > previousCheck &&
+      JORFtoDate(item.source_date).getTime() < previousCheck &&
+      !dailySourceIds.has(item.source_id)
+    );
+  });
+
+  return { records, newIds };
+}
+
+async function followedRefs(
+  kind: RetroactiveCheckKind,
+  app: MessageApp
+): Promise<string[]> {
+  const filter = { messageApp: app, status: "active" as const };
+  const refs: unknown[] =
+    kind === "people"
+      ? await User.distinct("followedPeople.peopleId", filter)
+      : await User.distinct("followedOrganisations.wikidataId", filter);
+  return refs.map((r) => String(r));
+}
+
+/** The `budget` refs `app` checked longest ago, never-checked ones first. */
+async function dueRefs(
+  kind: RetroactiveCheckKind,
+  app: MessageApp,
+  refs: string[],
+  budget: number
+): Promise<string[]> {
+  const states = await RetroactiveCheck.find(
+    { kind, ref: { $in: refs } },
+    { ref: 1, checkedAt: 1 }
+  ).lean();
+  const lastCheck = new Map<string, number>(
+    states.map((s) => [
+      s.ref,
+      s.checkedAt[app] != null
+        ? new Date(s.checkedAt[app]).getTime()
+        : -Infinity
+    ])
+  );
+  return [...refs]
+    .sort(
+      (a, b) =>
+        (lastCheck.get(a) ?? -Infinity) - (lastCheck.get(b) ?? -Infinity)
+    )
+    .slice(0, budget);
+}
+
+interface EntityLookup {
+  items: JORFSearchItem[];
+  label: string;
+}
+
+async function lookupEntity(
+  kind: RetroactiveCheckKind,
+  ref: string,
+  app: MessageApp
+): Promise<EntityLookup | null> {
+  if (kind === "people") {
+    const person = await People.findById(ref, { nom: 1, prenom: 1 }).lean();
+    if (person == null) return null;
+    const label = `${person.prenom} ${person.nom}`;
+    const items = await callJORFSearchPeople(label, app);
+    return items == null ? null : { items, label };
+  }
+  const items = await callJORFSearchOrganisation(ref, app);
+  return items == null ? null : { items, label: ref };
+}
+
+/**
+ * Checks one entity for `app` and records what was seen. Returns null when it
+ * could not be looked up: its `checkedAt` is left alone so it stays due.
+ */
+export async function checkEntity(
+  kind: RetroactiveCheckKind,
+  ref: string,
+  app: MessageApp,
+  now: Date,
+  dailySourceIds: ReadonlySet<string>
+): Promise<{ records: JORFSearchItem[]; vanished: string | null } | null> {
+  const lookup = await lookupEntity(kind, ref, app);
+  if (lookup == null) return null;
+
+  const state = await RetroactiveCheck.findOne({ kind, ref }).lean();
+  if (state == null) {
+    // First check ever: the whole history is the baseline, nothing is new.
+    await RetroactiveCheck.updateOne(
+      { kind, ref },
+      {
+        $setOnInsert: {
+          baselineAt: now,
+          seen: [...new Set(lookup.items.map((i) => i.source_id))].map(
+            (id) => ({ id, at: now })
+          )
+        },
+        $set: { [`checkedAt.${app}`]: now }
+      },
+      { upsert: true }
+    );
+    return { records: [], vanished: null };
+  }
+
+  const { records, newIds } = selectRetroactiveRecords(
+    lookup.items,
+    state,
+    app,
+    now,
+    dailySourceIds
+  );
+
+  await RetroactiveCheck.updateOne(
+    { kind, ref },
+    {
+      $push: { seen: { $each: newIds.map((id) => ({ id, at: now })) } },
+      $set: { [`checkedAt.${app}`]: now }
+    }
+  );
+
+  // A person JORFSearch knew of and now returns nothing for was most likely
+  // renamed: People are matched by name, so their followers stop getting
+  // notifications until the follow is moved to the corrected name.
+  const vanished =
+    kind === "people" && lookup.items.length === 0 && state.seen.length > 0
+      ? lookup.label
+      : null;
+
+  return { records, vanished };
+}
+
+function dedupeRecords(records: JORFSearchItem[]): JORFSearchItem[] {
+  const unique = new Map<string, JORFSearchItem>();
+  for (const record of records) unique.set(JSON.stringify(record), record);
+  return [...unique.values()];
+}
+
+export interface RetroactiveCheckSummary {
+  kind: RetroactiveCheckKind;
+  followed: number;
+  checked: number;
+  records: number;
+  vanished: string[];
+}
+
+async function runKind(
+  kind: RetroactiveCheckKind,
+  app: MessageApp,
+  messageAppsOptions: ExternalMessageOptions,
+  windowNow: Date,
+  dailySourceIds: ReadonlySet<string>,
+  settings: RetroactiveCheckSettings
+): Promise<RetroactiveCheckSummary> {
+  const refs = await followedRefs(kind, app);
+  const { budget, wanted, capped } = retroactiveCheckBudget(
+    refs.length,
+    settings
+  );
+  const summary: RetroactiveCheckSummary = {
+    kind,
+    followed: refs.length,
+    checked: 0,
+    records: 0,
+    vanished: []
+  };
+  if (budget === 0) return summary;
+
+  if (capped) {
+    await logWarningForApps(
+      [app],
+      `Retroactive check: ${String(refs.length)} followed ${kind} call for ${String(wanted)} lookups per run, capped at ${String(settings.maxPerRun)} (RETROACTIVE_CHECK_MAX_PER_RUN): a full rotation takes ${String(Math.ceil(refs.length / settings.maxPerRun))} runs.`
+    );
+  }
+
+  const found: JORFSearchItem[] = [];
+  const keys = new Set<string>();
+  for (const ref of await dueRefs(kind, app, refs, budget)) {
+    // An outage would cost each remaining lookup a failed request for nothing.
+    if (!jorfSearchHealth.isHealthy()) break;
+    const result = await checkEntity(
+      kind,
+      ref,
+      app,
+      new Date(),
+      dailySourceIds
+    );
+    if (result == null) continue;
+    summary.checked++;
+    if (result.vanished != null) summary.vanished.push(result.vanished);
+    if (result.records.length > 0) {
+      found.push(...result.records);
+      keys.add(ref);
+    }
+  }
+
+  const records = dedupeRecords(found);
+  summary.records = records.length;
+
+  if (summary.vanished.length > 0) {
+    await logWarningForApps(
+      [app],
+      `Retroactive check: JORFSearch no longer returns any record for these followed people, their name was probably corrected: ${summary.vanished.join(", ")}. Their followers get no notification until the follow is moved to the corrected name.`
+    );
+  }
+
+  if (records.length > 0) {
+    const notify =
+      kind === "people" ? notifyPeopleUpdates : notifyOrganisationsUpdates;
+    await notify(
+      records,
+      [app],
+      messageAppsOptions,
+      windowNow,
+      undefined,
+      false,
+      windowNow,
+      { keys }
+    );
+  }
+
+  return summary;
+}
+
+/**
+ * Runs the retroactive check for one app: a rotating share of its followed
+ * people, then of its followed organisations.
+ *
+ * `dailySourceIds` holds the source ids of this run's daily records, which the
+ * regular handlers deliver already.
+ */
+export async function runRetroactiveCheck(
+  app: MessageApp,
+  messageAppsOptions: ExternalMessageOptions,
+  windowNow: Date,
+  dailySourceIds: ReadonlySet<string>,
+  settings: RetroactiveCheckSettings = readRetroactiveCheckSettings()
+): Promise<RetroactiveCheckSummary[]> {
+  const summaries: RetroactiveCheckSummary[] = [];
+  for (const kind of ["people", "organisation"] as const) {
+    const summary = await runKind(
+      kind,
+      app,
+      messageAppsOptions,
+      windowNow,
+      dailySourceIds,
+      settings
+    );
+    summaries.push(summary);
+    if (summary.checked > 0) {
+      await umami.logAsync({
+        event: "/retroactive-check",
+        messageApp: app,
+        payload: {
+          kind,
+          followed_nb: summary.followed,
+          checked_nb: summary.checked,
+          records_nb: summary.records,
+          vanished_nb: summary.vanished.length
+        }
+      });
+    }
+  }
+  return summaries;
+}

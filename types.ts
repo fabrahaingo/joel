@@ -80,6 +80,9 @@ export interface IUser {
     source_ids: JORFReference[];
     insertDate: Date;
     items_nb: number;
+    // Set on batches from the retroactive check: replayed in retroactive mode
+    // for these follow keys (People id or wikidataId), see RetroactiveScope.
+    retroactiveKeys?: string[];
   }[];
 
   transferData?: {
@@ -149,7 +152,8 @@ export interface UserModel extends Model<IUser> {
     userId: Types.ObjectId,
     messageApp: MessageApp,
     notificationType: NotificationType,
-    notificationSources: Map<JORFReference, number>
+    notificationSources: Map<JORFReference, number>,
+    retroactiveKeys?: string[]
   ) => Promise<void>;
 }
 
