@@ -1,6 +1,5 @@
 import "dotenv/config";
 import {
-  AutojoinRoomsMixin,
   AutojoinUpgradedRoomsMixin,
   MatrixClient,
   RustSdkCryptoStorageProvider,
@@ -32,6 +31,12 @@ import {
 import { handleIncomingMessage } from "../utils/messageWorkflow.ts";
 import { mongoProbe, startHealthServer } from "../utils/healthServer.ts";
 import { healthPort } from "../utils/healthProbe.ts";
+import {
+  classifyDirectRoom,
+  partitionRoomMembers,
+  RoomMemberStateEvent,
+  RoomMembers
+} from "../utils/matrixRoomMembership.ts";
 // Persist sync token + crypto state
 import fs from "node:fs";
 import { StoreType } from "@matrix-org/matrix-sdk-crypto-nodejs";
@@ -109,7 +114,23 @@ const client = MATRIX_ENCRYPTION_ENABLED
 const syncHealth = createSyncHealth(matrixApp);
 attachSyncHealth(client as unknown as SyncingClient, syncHealth);
 
-AutojoinRoomsMixin.setupOnClient(client);
+// Who invited the bot to each room it is joining, read by the room.join handler.
+const roomInviters = new Map<string, string>();
+
+client.on(
+  "room.invite",
+  (roomId: string, inviteEvent: { sender?: string }) =>
+    void (async () => {
+      if (inviteEvent.sender != null)
+        roomInviters.set(roomId, inviteEvent.sender);
+      try {
+        await client.joinRoom(roomId);
+      } catch (error) {
+        roomInviters.delete(roomId);
+        await logWarning(matrixApp, `Could not join room ${roomId}`, error);
+      }
+    })()
+);
 AutojoinUpgradedRoomsMixin.setupOnClient(client); // optional but nice to have
 
 // Before we start the bot, register our command handler
@@ -138,6 +159,9 @@ client.on("room.join", (roomId: string) => {
   // Mark this room as recently joined to avoid duplicate welcome messages
   // from processing stale m.room.member events
   recentlyJoinedRooms.add(roomId);
+  setTimeout(() => {
+    recentlyJoinedRooms.delete(roomId);
+  }, ROOM_STATE_STABILIZATION_DELAY * 3);
   void (async () => {
     try {
       // Wait a moment for room state to stabilize
@@ -145,18 +169,19 @@ client.on("room.join", (roomId: string) => {
         setTimeout(resolve, ROOM_STATE_STABILIZATION_DELAY)
       );
 
-      // Check if this is a direct message (1-on-1) room
-      const otherMemberCount = await getOtherMemberCount(roomId);
+      const inviter = roomInviters.get(roomId);
+      roomInviters.delete(roomId);
+      const verdict = classifyDirectRoom(await getRoomMembers(roomId), inviter);
 
-      // Leave if room is empty
-      if (await leaveIfEmptyRoom(roomId)) {
+      if (verdict.kind === "empty") {
+        console.log(`${matrixApp}: leaving empty room ${roomId}`);
+        await client.leaveRoom(roomId);
         return;
       }
 
-      if (otherMemberCount !== 1) {
-        // Not a 1-on-1 room, leave it
+      if (verdict.kind === "multi") {
         console.log(
-          `${matrixApp}: leaving room ${roomId} because it has ${String(otherMemberCount)} members besides the bot`
+          `${matrixApp}: leaving room ${roomId} because it has more than one member besides the bot`
         );
         await client.sendMessage(roomId, {
           msgtype: "m.text",
@@ -166,26 +191,25 @@ client.on("room.join", (roomId: string) => {
         return;
       }
 
-      // Get the other member's ID
-      const otherMembers = await getOtherMembers(roomId);
-      const otherUserId = otherMembers[0];
-
-      if (!otherUserId) {
-        console.log(
-          `${matrixApp}: Could not find other user in room ${roomId}`
-        );
+      if (verdict.kind === "unverified") {
+        if (inviter != null) {
+          console.log(
+            `${matrixApp}: leaving room ${roomId} because ${inviter} invited the bot to a room owned by someone else`
+          );
+          await client.leaveRoom(roomId);
+        }
+        // Without a known inviter (room upgrade, restart), the room is kept but
+        // not bound: the user's next message binds it through loadUser.
         return;
       }
+
+      const otherUserId = verdict.userId;
 
       // Check if user already exists in database
       const previousUser: IUser | null = await User.findOne({
         messageApp: matrixApp,
         chatId: otherUserId
       });
-      setTimeout(() => {
-        recentlyJoinedRooms.delete(roomId);
-      }, ROOM_STATE_STABILIZATION_DELAY * 3); // Keep for 3x stabilization delay
-
       // Prepare welcome message
       let msgText: string;
       if (previousUser != null) {
@@ -245,40 +269,27 @@ async function ensureServerUserId() {
   return serverUserId;
 }
 
-async function getOtherMembers(roomId: string): Promise<string[]> {
-  const stateEvents = await client.getRoomState(roomId);
-  const otherMembers = new Set<string>();
-  const currentUserId = await ensureServerUserId();
-
-  for (const event of stateEvents as {
-    type?: string;
-    state_key?: string;
-    content?: { membership?: string };
-  }[]) {
-    if (event.type !== "m.room.member") continue;
-    const membership = event.content?.membership;
-    if (membership !== "join" && membership !== "invite") continue;
-    const memberId = event.state_key;
-    if (memberId == null || memberId === currentUserId) continue;
-    otherMembers.add(memberId);
-  }
-
-  return Array.from(otherMembers);
+async function getRoomMembers(roomId: string): Promise<RoomMembers> {
+  const stateEvents = (await client.getRoomState(
+    roomId
+  )) as RoomMemberStateEvent[];
+  return partitionRoomMembers(stateEvents, await ensureServerUserId());
 }
 
 async function getOtherMemberCount(roomId: string) {
-  const otherMembers = await getOtherMembers(roomId);
-  return otherMembers.length;
+  const { joined, invited } = await getRoomMembers(roomId);
+  return joined.length + invited.length;
 }
 
 /**
- * Check if a room is empty (no other members besides the bot) and leave if so.
+ * Check if a room has no joined member besides the bot and leave if so. Pending
+ * invites do not keep the bot in a room.
  * @returns true if the room was empty and the bot left, false otherwise
  */
 async function leaveIfEmptyRoom(roomId: string): Promise<boolean> {
   try {
-    const otherMemberCount = await getOtherMemberCount(roomId);
-    if (otherMemberCount === 0) {
+    const { joined } = await getRoomMembers(roomId);
+    if (joined.length === 0) {
       console.log(`${matrixApp}: leaving empty room ${roomId}`);
       await client.leaveRoom(roomId);
       return true;
