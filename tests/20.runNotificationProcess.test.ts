@@ -21,7 +21,8 @@ const h = vi.hoisted(() => ({
   notifyOrg: vi.fn(() => Promise.resolve()),
   notifyPeople: vi.fn(() => Promise.resolve()),
   notifyName: vi.fn(() => Promise.resolve()),
-  notifyAlert: vi.fn(() => Promise.resolve())
+  notifyAlert: vi.fn(() => Promise.resolve()),
+  retroCheck: vi.fn(() => Promise.resolve([]))
 }));
 
 vi.mock("mongoose", () => {
@@ -74,6 +75,9 @@ vi.mock("../notifications/nameNotifications.ts", () => ({
 }));
 vi.mock("../notifications/alertStringNotifications.ts", () => ({
   notifyAlertStringUpdates: h.notifyAlert
+}));
+vi.mock("../notifications/retroactiveCheck.ts", () => ({
+  runRetroactiveCheck: h.retroCheck
 }));
 
 import {
@@ -247,6 +251,73 @@ describe("runNotificationProcess — full run", () => {
       vi.useRealTimers();
     }
     expect(h.logWarningForAppsSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("runNotificationProcess: retroactive check", () => {
+  it("runs once per targeted app with this run's daily source ids", async () => {
+    h.getRecords.mockResolvedValueOnce({
+      items: [{ source_id: "a" }, { source_id: "b" }, { source_id: "a" }],
+      requestedDays: 1,
+      failedDates: []
+    });
+    await runNotificationProcess(["Telegram", "Matrix"], {
+      telegramBotToken: "TOK",
+      matrixClient: {} as never
+    });
+
+    expect(h.retroCheck).toHaveBeenCalledTimes(2);
+    expect(h.retroCheck.mock.calls.map((c) => (c as unknown[])[0])).toEqual([
+      "Telegram",
+      "Matrix"
+    ]);
+    const dailyIds = (
+      h.retroCheck.mock.calls[0] as unknown[]
+    )[3] as Set<string>;
+    expect([...dailyIds].sort()).toEqual(["a", "b"]);
+  });
+
+  it("runs after the daily handlers", async () => {
+    h.getRecords.mockResolvedValueOnce({
+      items: [{ source_id: "a" }],
+      requestedDays: 1,
+      failedDates: []
+    });
+    await runNotificationProcess(["Telegram"], { telegramBotToken: "TOK" });
+    expect(h.notifyPeople.mock.invocationCallOrder[0]).toBeLessThan(
+      h.retroCheck.mock.invocationCallOrder[0]
+    );
+  });
+
+  it("still runs when the daily fetch failed, with no daily ids", async () => {
+    h.getRecords.mockRejectedValueOnce(new Error("JORF down"));
+    await runNotificationProcess(["Telegram"], { telegramBotToken: "TOK" });
+    expect(h.retroCheck).toHaveBeenCalledTimes(1);
+    expect(
+      ((h.retroCheck.mock.calls[0] as unknown[])[3] as Set<string>).size
+    ).toBe(0);
+  });
+
+  it("marks the run degraded and moves on to the next app when it throws", async () => {
+    h.retroCheck.mockRejectedValueOnce(new Error("retro exploded"));
+    await runNotificationProcess(["Telegram", "WhatsApp"], {
+      telegramBotToken: "TOK",
+      whatsAppAPI: {} as unknown as WhatsAppAPI
+    });
+
+    expect(h.retroCheck).toHaveBeenCalledTimes(2);
+    expect(h.logErrorSpy).toHaveBeenCalledWith(
+      "Telegram",
+      "Error running the retroactive check",
+      expect.any(Error)
+    );
+    // The WhatsApp sweep after it still runs.
+    expect(h.reengagement).toHaveBeenCalledTimes(1);
+    const call = h.umamiVerifiedSpy.mock.calls[0][0] as {
+      payload: { outcome: string; degraded_steps: string };
+    };
+    expect(call.payload.outcome).toBe("degraded");
+    expect(call.payload.degraded_steps).toContain("Telegram retroactive check");
   });
 });
 

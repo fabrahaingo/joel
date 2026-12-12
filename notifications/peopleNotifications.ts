@@ -22,6 +22,8 @@ import {
 } from "../utils/JORFSearch.utils.ts";
 import {
   NotificationTask,
+  RETROACTIVE_HEADER,
+  RetroactiveScope,
   dispatchTasksToMessageApps
 } from "./notificationDispatch.ts";
 import { getSplitTextMessageSize } from "../utils/text.utils.ts";
@@ -58,7 +60,8 @@ export async function notifyPeopleUpdates(
   // steps over a day whose records were never seen. Kept apart from
   // `windowNow`: rewinding the 24h-window clock would let WhatsApp sends slip
   // outside their re-engagement window.
-  coverageCursor: Date = windowNow
+  coverageCursor: Date = windowNow,
+  retroactive?: RetroactiveScope
 ) {
   if (updatedRecords.length === 0) return;
 
@@ -159,16 +162,19 @@ export async function notifyPeopleUpdates(
     const newUserPeopleUpdates = new Map<string, JORFSearchItem[]>();
 
     user.followedPeople
-      .filter((peopleFollow) =>
-        peopleIdMapByStr.has(peopleFollow.peopleId.toString())
+      .filter(
+        (peopleFollow) =>
+          peopleIdMapByStr.has(peopleFollow.peopleId.toString()) &&
+          (retroactive?.keys?.has(peopleFollow.peopleId.toString()) ?? true)
       )
       .forEach((peopleFollow) => {
         const dateFilteredUserOrgUpdates: JORFSearchItem[] = (
           updatedPeoplebyIdMap.get(peopleFollow.peopleId.toString()) ?? []
         ).filter(
           (record: JORFSearchItem) =>
+            retroactive != null ||
             JORFtoDate(record.source_date).getTime() >
-            peopleFollow.lastUpdate.getTime()
+              peopleFollow.lastUpdate.getTime()
         );
         if (dateFilteredUserOrgUpdates.length > 0)
           newUserPeopleUpdates.set(
@@ -229,7 +235,8 @@ export async function notifyPeopleUpdates(
         task.userId,
         task.userInfo.messageApp,
         "people",
-        notificationSources
+        notificationSources,
+        retroactive != null ? [...task.updatedRecordsMap.keys()] : undefined
       );
 
       if (!task.userInfo.waitingReengagement) {
@@ -328,9 +335,10 @@ export async function notifyPeopleUpdates(
       task.userInfo,
       task.updatedRecordsMap,
       messageAppsOptions,
-      now
+      now,
+      retroactive != null
     );
-    if (!messageSent) return;
+    if (!messageSent || retroactive != null) return;
 
     const updatedRecordsPeopleId = convertPeopleIdStringsToObjectIds(
       [...task.updatedRecordsMap.keys()],
@@ -368,7 +376,8 @@ export async function sendPeopleUpdate(
   messageAppsOptions: ExternalMessageOptions,
   // Run-wide clock from the notification path; forwarded to the WH guard so it
   // agrees with the routing decision. Undefined elsewhere → guard uses new Date().
-  windowNow?: Date
+  windowNow?: Date,
+  retroactive = false
 ) {
   if (updatedRecordMap.size === 0) return true;
 
@@ -376,7 +385,9 @@ export async function sendPeopleUpdate(
 
   const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
 
-  let notification_text = `📢 Nouvelle${pluralHandler} publication${pluralHandler} parmi les personnes que vous suivez :\n\n`;
+  let notification_text = retroactive
+    ? `${RETROACTIVE_HEADER} parmi les personnes que vous suivez :\n\n`
+    : `📢 Nouvelle${pluralHandler} publication${pluralHandler} parmi les personnes que vous suivez :\n\n`;
 
   const keys = Array.from(updatedRecordMap.keys());
   const lastKey = keys[keys.length - 1];
@@ -444,7 +455,8 @@ export async function sendPeopleUpdate(
     event: "/notification-update-people",
     messageApp: userInfo.messageApp,
     notificationData: notifData,
-    hasAccount: true
+    hasAccount: true,
+    payload: { retroactive }
   });
   return true;
 }

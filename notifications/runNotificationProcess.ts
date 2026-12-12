@@ -9,6 +9,7 @@ import { notifyNameMentionUpdates } from "./nameNotifications.ts";
 import { notifyFunctionTagsUpdates } from "./functionTagNotifications.ts";
 import { notifyAlertStringUpdates } from "./alertStringNotifications.ts";
 import { runReengagementReminderSweep } from "./reengagementReminderSweep.ts";
+import { runRetroactiveCheck } from "./retroactiveCheck.ts";
 import umami from "../utils/umami.ts";
 import mongoose, { Types } from "mongoose";
 
@@ -298,6 +299,22 @@ export async function runNotificationProcess(
         targetApps,
         `Notification handlers failed and were skipped: ${failedHandlers.join(", ")}. Other handlers ran normally.`
       );
+    }
+
+    // Records JORFSearch added or corrected after their publication day.
+    const dailySourceIds = new Set(records.items.map((r) => r.source_id));
+    for (const app of targetApps) {
+      try {
+        await runRetroactiveCheck(
+          app,
+          messageAppsOptions,
+          start,
+          dailySourceIds
+        );
+      } catch (error) {
+        degradations.push(`${app} retroactive check`);
+        await logError(app, "Error running the retroactive check", error);
+      }
     }
 
     // Weekly reminder for WhatsApp users sitting on pending notifications.

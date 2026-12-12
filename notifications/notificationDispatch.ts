@@ -10,6 +10,24 @@ import { ExtendedMiniUserInfo } from "../entities/Session.ts";
 import { logError } from "../utils/debugLogger.ts";
 
 /**
+ * Marks a handler call as delivering records found by the retroactive check
+ * (see `notifications/retroactiveCheck.ts`). The caller has already selected
+ * the records each follow should get, so the handler neither filters them by
+ * the follow's `lastUpdate` nor advances it: those records are dated before
+ * the cursor by construction.
+ *
+ * `keys` limits delivery to these follow keys (People id or wikidataId). An
+ * organisation record also names organisations that were not checked, and
+ * their followers must not get it through this path.
+ */
+export interface RetroactiveScope {
+  keys?: ReadonlySet<string>;
+}
+
+export const RETROACTIVE_HEADER =
+  "🕰️ Publications ajoutées ou corrigées a posteriori";
+
+/**
  * Schedules the sendMessage to respect per-app throttling rules.
  * Returns the promise representing the delivery attempt.
  */
