@@ -1,0 +1,16 @@
+# MongoDB for running the bots locally:
+#   docker compose -f docker-compose.mongo.yml up -d
+#   MONGODB_URI="mongodb://127.0.0.1:27017" in .env
+# The tag is the production release. It must equal
+# config.mongodbMemoryServer.version in package.json, which the tests run on
+# (tests/mongoServerVersion.test.ts checks both).
+services:
+  mongo:
+    image: mongo:8.0.40
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+
+volumes:
+  mongo-data:
