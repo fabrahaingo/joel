@@ -5,6 +5,7 @@ import { mongodbConnect, mongodbDisconnect } from "../db.ts";
 import { TelegramSession } from "../entities/TelegramSession.ts";
 import { startDailyNotificationJobs } from "../notifications/notificationScheduler.ts";
 import { handleIncomingMessage } from "../utils/messageWorkflow.ts";
+import { createChatQueue } from "../utils/chatQueue.ts";
 import {
   logError,
   logTelegramDebugStatus,
@@ -44,6 +45,9 @@ await (async () => {
   let shuttingDown = false;
   let polling = false;
   let healthServer: ReturnType<typeof startHealthServer> | undefined;
+  const commandQueue = createChatQueue((error) =>
+    logError("Telegram", "Unhandled error in command handler", error)
+  );
   try {
     const shutdown = async (signal: string) => {
       if (shuttingDown) return;
@@ -56,6 +60,8 @@ await (async () => {
         // that never reached its polling loop.
         if (polling) bot.stop(); // sets stopSyncing=true (not async)
         healthServer?.close();
+        // Commands run outside Telegraf's loop; let them finish their writes.
+        await commandQueue.idle();
 
         // Close DB cleanly
         await mongodbDisconnect();
@@ -80,7 +86,7 @@ await (async () => {
     // Start the bot by connecting to MongoDB
     await mongodbConnect();
 
-    bot.on(message("text"), async (ctx): Promise<void> => {
+    bot.on(message("text"), (ctx): void => {
       const tgUser = ctx.from;
       if (tgUser.is_bot) return;
 
@@ -94,10 +100,14 @@ await (async () => {
         messageSentTime
       );
 
-      await handleIncomingMessage(tgSession, ctx.message.text, {
-        isReply: ctx.message.reply_to_message !== undefined,
-        errorContext: "Error processing command"
-      });
+      const text = ctx.message.text;
+      const isReply = ctx.message.reply_to_message !== undefined;
+      commandQueue.run(ctx.chat.id.toString(), () =>
+        handleIncomingMessage(tgSession, text, {
+          isReply,
+          errorContext: "Error processing command"
+        })
+      );
     });
 
     // Global error handler for Telegraf
