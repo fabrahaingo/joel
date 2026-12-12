@@ -339,6 +339,44 @@ describe("fetchLegifranceMetaDay", () => {
     expect(summaryCalls).toHaveLength(0);
   });
 
+  it("rechecks a no-JO list cached before the day it is asked about", async () => {
+    // Daily runs land a few minutes apart, so a 24h cache filled by the
+    // previous run predates the day and cannot list it as JO-free yet.
+    const listed: number[] = [];
+    mockDatesWithoutJo(listed);
+    mockPost(() => ({ data: { items: [] } }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(2026, 7, 18, 8, 40));
+      await fetchLegifranceMetaDay(new Date(2026, 7, 18), ["Telegram"]);
+
+      listed.push(DAY_UTC_EPOCH);
+      vi.setSystemTime(new Date(2026, 7, 19, 8, 35));
+      const result = await fetchLegifranceMetaDay(DAY, ["Telegram"]);
+
+      expect(result).toEqual({
+        items: [],
+        stats: { raw_item_nb: 0, clean_item_nb: 0, dropped_item_nb: 0 }
+      });
+      expect(logErrorForAppsSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fetches the no-JO list once more at most when a day stays missing", async () => {
+    mockDatesWithoutJo();
+    mockPost(() => ({ data: { items: [] } }));
+
+    expect(await fetchLegifranceMetaDay(DAY, ["Telegram"])).toBeNull();
+    expect(await fetchLegifranceMetaDay(DAY, ["Telegram"])).toBeNull();
+
+    const listCalls = getSpy.mock.calls.filter((c) =>
+      String(c[0]).includes("datesWithoutJo")
+    );
+    expect(listCalls).toHaveLength(1);
+  });
+
   it("reports a gap when a day with a JO returns no container", async () => {
     mockDatesWithoutJo();
     mockPost(() => ({ data: { items: [] } }));
