@@ -209,6 +209,7 @@ export type UmamiEvent =
   | "/notification-update-organisation"
   | "/notification-update-meta"
   | "/notification-process-completed"
+  | "/retroactive-check"
   | "/daily-active-user"
   | "/weekly-active-user"
   | "/monthly-active-user"
