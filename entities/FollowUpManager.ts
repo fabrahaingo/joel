@@ -15,6 +15,7 @@ interface FollowUpRecord {
   handler: FollowUpHandler;
   context: unknown;
   messageOptions?: MessageSendingOptionsInternal;
+  multiline: boolean;
 }
 
 const followUps = new Map<string, FollowUpRecord>();
@@ -37,12 +38,16 @@ export async function handleFollowUpMessage(
   followUps.delete(key);
   clearFollowUp(session);
 
-  return await record.handler(session, message, record.context);
+  const answer = record.multiline ? message : message.replace(/\n+/g, " ");
+  return await record.handler(session, answer, record.context);
 }
 
 interface AskFollowUpOptions<Context> {
   context?: Context;
   messageOptions?: MessageSendingOptionsInternal;
+  // Hand the answer to the handler with its line breaks; otherwise lines are
+  // joined with a space.
+  multiline?: boolean;
 }
 
 export async function askFollowUpQuestion<Context = unknown>(
@@ -59,7 +64,8 @@ export async function askFollowUpQuestion<Context = unknown>(
   followUps.set(key, {
     handler: handler as FollowUpHandler,
     context: options.context,
-    messageOptions: options.messageOptions
+    messageOptions: options.messageOptions,
+    multiline: options.multiline ?? false
   });
 
   try {
