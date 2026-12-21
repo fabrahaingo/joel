@@ -210,6 +210,11 @@ function isUnauthorized(error: unknown): boolean {
  * Names what PISTE answered when it refuses a freshly minted bearer: the bare
  * axios message carries the status only, and the body or `WWW-Authenticate`
  * header is what tells a missing API subscription from a gateway fault.
+ *
+ * The refusal is transient: PISTE's gateway also turns valid tokens away for a
+ * moment (`invalid_token`, "The client app was not found or is disabled") on
+ * one call while the calls around it pass. The caller's retry budget absorbs
+ * that, and a lasting refusal still exhausts it and is reported.
  */
 function describeBearerRefusal(path: string, error: unknown): Error {
   const response = isAxiosError(error) ? error.response : undefined;
@@ -223,7 +228,7 @@ function describeBearerRefusal(path: string, error: unknown): Error {
   ]
     .filter((part): part is string => part != null && part.length > 0)
     .join(" ");
-  return new Error(
+  return new TransientUpstreamError(
     `Legifrance ${path} refused a freshly minted token (${context})`,
     { cause: error }
   );
@@ -233,7 +238,7 @@ function describeBearerRefusal(path: string, error: unknown): Error {
  * Sends an authenticated call, and on a rejected bearer mints a fresh one and
  * sends it once more. A token can be refused before its announced expiry, and
  * the cached value would otherwise keep every later call failing too. A second
- * rejection is a real credential or permission problem and propagates.
+ * rejection propagates, see {@link describeBearerRefusal}.
  */
 async function legifranceRequest<T>(
   path: string,
@@ -305,7 +310,7 @@ function publicationDayOf(
 /**
  * Days on which no Journal officiel was published, per Legifrance. This is what
  * separates "nothing was published" from "the fetch failed": without it an
- * empty summary is ambiguous and every Sunday looks like an outage.
+ * empty summary is ambiguous and every Monday looks like an outage.
  *
  * A list fetched before `day` started cannot name `day` yet, so it is fetched
  * again for that day whatever its age.

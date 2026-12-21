@@ -472,7 +472,33 @@ describe("Legifrance access token", () => {
     expect(logErrorForAppsSpy).not.toHaveBeenCalled();
   });
 
-  it("gives up when a freshly minted token is refused too", async () => {
+  it("retries a day whose freshly minted token PISTE refused for a moment", async () => {
+    mockDatesWithoutJo();
+    let summaries = 0;
+    postSpy.mockImplementation((url: string) => {
+      if (url.includes("oauth")) return Promise.resolve(tokenResponse());
+      summaries += 1;
+      // Both the call and its replay with a fresh token are refused, then the
+      // gateway recovers.
+      return summaries <= 2
+        ? Promise.reject(
+            axiosError(401, {
+              error: "invalid_token",
+              error_description: "The client app was not found or is disabled"
+            })
+          )
+        : Promise.resolve(ONE_TEXT_SUMMARY);
+    });
+
+    const result = await withFakeTimers(() =>
+      fetchLegifranceMetaDay(DAY, ["Telegram"])
+    );
+
+    expect(result?.items.map((i) => i.id)).toEqual(["JORFTEXT000000000001"]);
+    expect(logErrorForAppsSpy).not.toHaveBeenCalled();
+  });
+
+  it("gives up when a freshly minted token is refused on every attempt", async () => {
     mockDatesWithoutJo();
     postSpy.mockImplementation((url: string) =>
       url.includes("oauth")
@@ -480,11 +506,13 @@ describe("Legifrance access token", () => {
         : Promise.reject(axiosError(401))
     );
 
-    const result = await fetchLegifranceMetaDay(DAY, ["Telegram"]);
+    const result = await withFakeTimers(() =>
+      fetchLegifranceMetaDay(DAY, ["Telegram"])
+    );
 
     expect(result).toBeNull();
-    // One replay, not a loop.
-    expect(summaryCalls()).toHaveLength(2);
+    // One replay with a fresh token per attempt, RETRY_MAX + 1 attempts.
+    expect(summaryCalls()).toHaveLength(12);
     expect(logErrorForAppsSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -496,11 +524,11 @@ describe("Legifrance access token", () => {
         : Promise.reject(axiosError(401, { message: "Subscription not found" }))
     );
 
-    await fetchLegifranceMetaDay(DAY, ["Telegram"]);
+    await withFakeTimers(() => fetchLegifranceMetaDay(DAY, ["Telegram"]));
 
     expect(logErrorForAppsSpy).toHaveBeenCalledWith(
       ["Telegram"],
-      expect.stringContaining("Error fetching the Legifrance JO summary"),
+      expect.stringContaining("aborted after"),
       expect.objectContaining({
         message: expect.stringContaining("Subscription not found") as string
       })

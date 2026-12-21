@@ -28,7 +28,38 @@ import { notifyPeopleUpdates } from "./peopleNotifications.ts";
  */
 
 const DEFAULT_DAILY_SHARE = 0.01;
-const DEFAULT_MAX_PER_RUN = 20;
+const DEFAULT_MAX_PER_RUN = 200;
+const DEFAULT_MAX_DURATION_MS = 3 * 60 * 1000;
+
+// Lookups run after the daily sends, so the records they find reach WhatsApp
+// users minutes after the run started. A user with less than this left of
+// their 24h window is routed to the pending path rather than sent a free
+// message the send guard could still skip.
+const RETROACTIVE_WINDOW_HEADROOM_MS = 10 * 60 * 1000;
+
+// The capped-rotation warning describes a standing configuration choice, so it
+// is repeated only when the lookups it calls for change, or after this delay.
+const CAP_WARNING_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const capWarnings = new Map<string, { wanted: number; at: number }>();
+
+export function resetRetroactiveCheckWarnings(): void {
+  capWarnings.clear();
+}
+
+function shouldWarnAboutCap(
+  app: MessageApp,
+  kind: RetroactiveCheckKind,
+  wanted: number,
+  now: number
+): boolean {
+  const key = `${app}:${kind}`;
+  const last = capWarnings.get(key);
+  if (last?.wanted === wanted && now - last.at < CAP_WARNING_INTERVAL_MS) {
+    return false;
+  }
+  capWarnings.set(key, { wanted, at: now });
+  return true;
+}
 
 export interface RetroactiveCheckSettings {
   // Share of the followed entities of each kind checked per run: 0.01 rotates
@@ -36,6 +67,9 @@ export interface RetroactiveCheckSettings {
   dailyShare: number;
   // Upper bound on JORFSearch lookups per kind and per run.
   maxPerRun: number;
+  // Wall-clock budget for the lookups of one app, both kinds together. Entities
+  // left unchecked when it runs out stay first in line for the next run.
+  maxDurationMs: number;
 }
 
 function parseSetting(
@@ -61,6 +95,11 @@ export function readRetroactiveCheckSettings(
       env.RETROACTIVE_CHECK_MAX_PER_RUN,
       DEFAULT_MAX_PER_RUN,
       (n) => Number.isInteger(n) && n >= 0
+    ),
+    maxDurationMs: parseSetting(
+      env.RETROACTIVE_CHECK_MAX_DURATION_MS,
+      DEFAULT_MAX_DURATION_MS,
+      (n) => Number.isInteger(n) && n > 0
     )
   };
 }
@@ -184,9 +223,18 @@ async function lookupEntity(
   return items == null ? null : { items, label: ref };
 }
 
+export interface EntityCheck {
+  records: JORFSearchItem[];
+  vanished: string | null;
+  // Records what was seen and when `app` checked. The caller runs it once the
+  // records are delivered: an entity whose delivery failed then stays due and
+  // offers the same records again on its next check.
+  commit: () => Promise<void>;
+}
+
 /**
- * Checks one entity for `app` and records what was seen. Returns null when it
- * could not be looked up: its `checkedAt` is left alone so it stays due.
+ * Checks one entity for `app`. Returns null when it could not be looked up, so
+ * it stays due.
  */
 export async function checkEntity(
   kind: RetroactiveCheckKind,
@@ -194,27 +242,29 @@ export async function checkEntity(
   app: MessageApp,
   now: Date,
   dailySourceIds: ReadonlySet<string>
-): Promise<{ records: JORFSearchItem[]; vanished: string | null } | null> {
+): Promise<EntityCheck | null> {
   const lookup = await lookupEntity(kind, ref, app);
   if (lookup == null) return null;
 
   const state = await RetroactiveCheck.findOne({ kind, ref }).lean();
   if (state == null) {
     // First check ever: the whole history is the baseline, nothing is new.
-    await RetroactiveCheck.updateOne(
-      { kind, ref },
-      {
-        $setOnInsert: {
-          baselineAt: now,
-          seen: [...new Set(lookup.items.map((i) => i.source_id))].map(
-            (id) => ({ id, at: now })
-          )
+    const commit = async () => {
+      await RetroactiveCheck.updateOne(
+        { kind, ref },
+        {
+          $setOnInsert: {
+            baselineAt: now,
+            seen: [...new Set(lookup.items.map((i) => i.source_id))].map(
+              (id) => ({ id, at: now })
+            )
+          },
+          $set: { [`checkedAt.${app}`]: now }
         },
-        $set: { [`checkedAt.${app}`]: now }
-      },
-      { upsert: true }
-    );
-    return { records: [], vanished: null };
+        { upsert: true }
+      );
+    };
+    return { records: [], vanished: null, commit };
   }
 
   const { records, newIds } = selectRetroactiveRecords(
@@ -225,13 +275,15 @@ export async function checkEntity(
     dailySourceIds
   );
 
-  await RetroactiveCheck.updateOne(
-    { kind, ref },
-    {
-      $push: { seen: { $each: newIds.map((id) => ({ id, at: now })) } },
-      $set: { [`checkedAt.${app}`]: now }
-    }
-  );
+  const commit = async () => {
+    await RetroactiveCheck.updateOne(
+      { kind, ref },
+      {
+        $push: { seen: { $each: newIds.map((id) => ({ id, at: now })) } },
+        $set: { [`checkedAt.${app}`]: now }
+      }
+    );
+  };
 
   // A person JORFSearch knew of and now returns nothing for was most likely
   // renamed: People are matched by name, so their followers stop getting
@@ -241,7 +293,7 @@ export async function checkEntity(
       ? lookup.label
       : null;
 
-  return { records, vanished };
+  return { records, vanished, commit };
 }
 
 function dedupeRecords(records: JORFSearchItem[]): JORFSearchItem[] {
@@ -256,15 +308,17 @@ export interface RetroactiveCheckSummary {
   checked: number;
   records: number;
   vanished: string[];
+  // The duration budget ran out before every due entity was looked up.
+  outOfTime: boolean;
 }
 
 async function runKind(
   kind: RetroactiveCheckKind,
   app: MessageApp,
   messageAppsOptions: ExternalMessageOptions,
-  windowNow: Date,
   dailySourceIds: ReadonlySet<string>,
-  settings: RetroactiveCheckSettings
+  settings: RetroactiveCheckSettings,
+  deadline: number
 ): Promise<RetroactiveCheckSummary> {
   const refs = await followedRefs(kind, app);
   const { budget, wanted, capped } = retroactiveCheckBudget(
@@ -276,11 +330,12 @@ async function runKind(
     followed: refs.length,
     checked: 0,
     records: 0,
-    vanished: []
+    vanished: [],
+    outOfTime: false
   };
   if (budget === 0) return summary;
 
-  if (capped) {
+  if (capped && shouldWarnAboutCap(app, kind, wanted, Date.now())) {
     await logWarningForApps(
       [app],
       `Retroactive check: ${String(refs.length)} followed ${kind} call for ${String(wanted)} lookups per run, capped at ${String(settings.maxPerRun)} (RETROACTIVE_CHECK_MAX_PER_RUN): a full rotation takes ${String(Math.ceil(refs.length / settings.maxPerRun))} runs.`
@@ -289,9 +344,14 @@ async function runKind(
 
   const found: JORFSearchItem[] = [];
   const keys = new Set<string>();
+  const pendingCommits: (() => Promise<void>)[] = [];
   for (const ref of await dueRefs(kind, app, refs, budget)) {
     // An outage would cost each remaining lookup a failed request for nothing.
     if (!jorfSearchHealth.isHealthy()) break;
+    if (Date.now() >= deadline) {
+      summary.outOfTime = true;
+      break;
+    }
     const result = await checkEntity(
       kind,
       ref,
@@ -305,6 +365,9 @@ async function runKind(
     if (result.records.length > 0) {
       found.push(...result.records);
       keys.add(ref);
+      pendingCommits.push(result.commit);
+    } else {
+      await result.commit();
     }
   }
 
@@ -321,17 +384,25 @@ async function runKind(
   if (records.length > 0) {
     const notify =
       kind === "people" ? notifyPeopleUpdates : notifyOrganisationsUpdates;
+    // The lookups run after the daily sends: the 24h window is judged on the
+    // clock of this delivery. The handlers move no cursor on this path, so the
+    // coverage argument is unused.
+    const sendNow = new Date();
     await notify(
       records,
       [app],
       messageAppsOptions,
-      windowNow,
+      sendNow,
       undefined,
       false,
-      windowNow,
-      { keys }
+      sendNow,
+      {
+        keys,
+        windowHeadroomMs: RETROACTIVE_WINDOW_HEADROOM_MS
+      }
     );
   }
+  for (const commit of pendingCommits) await commit();
 
   return summary;
 }
@@ -346,19 +417,19 @@ async function runKind(
 export async function runRetroactiveCheck(
   app: MessageApp,
   messageAppsOptions: ExternalMessageOptions,
-  windowNow: Date,
   dailySourceIds: ReadonlySet<string>,
   settings: RetroactiveCheckSettings = readRetroactiveCheckSettings()
 ): Promise<RetroactiveCheckSummary[]> {
+  const deadline = Date.now() + settings.maxDurationMs;
   const summaries: RetroactiveCheckSummary[] = [];
   for (const kind of ["people", "organisation"] as const) {
     const summary = await runKind(
       kind,
       app,
       messageAppsOptions,
-      windowNow,
       dailySourceIds,
-      settings
+      settings,
+      deadline
     );
     summaries.push(summary);
     if (summary.checked > 0) {
@@ -370,7 +441,8 @@ export async function runRetroactiveCheck(
           followed_nb: summary.followed,
           checked_nb: summary.checked,
           records_nb: summary.records,
-          vanished_nb: summary.vanished.length
+          vanished_nb: summary.vanished.length,
+          out_of_time: summary.outOfTime
         }
       });
     }

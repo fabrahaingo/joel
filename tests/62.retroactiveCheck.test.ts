@@ -50,6 +50,7 @@ import Organisation from "../models/Organisation.ts";
 import RetroactiveCheck from "../models/RetroactiveCheck.ts";
 import {
   readRetroactiveCheckSettings,
+  resetRetroactiveCheckWarnings,
   retroactiveCheckBudget,
   runRetroactiveCheck,
   selectRetroactiveRecords
@@ -59,7 +60,7 @@ import type { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import type { MessageApp } from "../types.ts";
 
 const opts = { whatsAppAPI: {} as unknown } as ExternalMessageOptions;
-const ALL = { dailyShare: 1, maxPerRun: 100 };
+const ALL = { dailyShare: 1, maxPerRun: 100, maxDurationMs: 60_000 };
 const NO_DAILY = new Set<string>();
 
 // Previous check of every seeded state; records dated before it are eligible.
@@ -121,6 +122,7 @@ beforeEach(async () => {
   await mongoose.connection.db.dropDatabase();
   await RetroactiveCheck.syncIndexes();
   vi.clearAllMocks();
+  resetRetroactiveCheckWarnings();
   h.sendMessageSpy.mockResolvedValue(true);
   h.callPeople.mockResolvedValue([]);
   h.callOrganisation.mockResolvedValue([]);
@@ -128,10 +130,11 @@ beforeEach(async () => {
 });
 
 describe("readRetroactiveCheckSettings", () => {
-  it("defaults to 1% a run, at most 20 lookups", () => {
+  it("defaults to 1% a run, at most 200 lookups and 3 minutes", () => {
     expect(readRetroactiveCheckSettings({})).toEqual({
       dailyShare: 0.01,
-      maxPerRun: 20
+      maxPerRun: 200,
+      maxDurationMs: 180_000
     });
   });
 
@@ -139,33 +142,39 @@ describe("readRetroactiveCheckSettings", () => {
     expect(
       readRetroactiveCheckSettings({
         RETROACTIVE_CHECK_DAILY_SHARE: "0",
-        RETROACTIVE_CHECK_MAX_PER_RUN: "5"
+        RETROACTIVE_CHECK_MAX_PER_RUN: "5",
+        RETROACTIVE_CHECK_MAX_DURATION_MS: "60000"
       })
-    ).toEqual({ dailyShare: 0, maxPerRun: 5 });
+    ).toEqual({ dailyShare: 0, maxPerRun: 5, maxDurationMs: 60_000 });
   });
 
   it.each([
-    ["-0.1", "-1"],
-    ["1.5", "2.5"],
-    ["abc", "x"],
-    [" ", ""]
-  ])("falls back to the defaults on %j / %j", (share, max) => {
+    ["-0.1", "-1", "0"],
+    ["1.5", "2.5", "1.5"],
+    ["abc", "x", "y"],
+    [" ", "", ""]
+  ])("falls back to the defaults on %j / %j / %j", (share, max, duration) => {
     expect(
       readRetroactiveCheckSettings({
         RETROACTIVE_CHECK_DAILY_SHARE: share,
-        RETROACTIVE_CHECK_MAX_PER_RUN: max
+        RETROACTIVE_CHECK_MAX_PER_RUN: max,
+        RETROACTIVE_CHECK_MAX_DURATION_MS: duration
       })
-    ).toEqual({ dailyShare: 0.01, maxPerRun: 20 });
+    ).toEqual({ dailyShare: 0.01, maxPerRun: 200, maxDurationMs: 180_000 });
   });
 });
 
 describe("retroactiveCheckBudget", () => {
-  const settings = { dailyShare: 0.01, maxPerRun: 20 };
+  const settings = { dailyShare: 0.01, maxPerRun: 20, maxDurationMs: 60_000 };
 
   it("is 0 with nothing followed or the check disabled", () => {
     expect(retroactiveCheckBudget(0, settings).budget).toBe(0);
     expect(
-      retroactiveCheckBudget(500, { dailyShare: 0, maxPerRun: 20 }).budget
+      retroactiveCheckBudget(500, {
+        dailyShare: 0,
+        maxPerRun: 20,
+        maxDurationMs: 60_000
+      }).budget
     ).toBe(0);
   });
 
@@ -307,7 +316,6 @@ describe("runRetroactiveCheck: people", () => {
     const [summary] = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );
@@ -337,7 +345,6 @@ describe("runRetroactiveCheck: people", () => {
     const [summary] = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );
@@ -356,8 +363,99 @@ describe("runRetroactiveCheck: people", () => {
     );
 
     h.sendMessageSpy.mockClear();
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, ALL);
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, ALL);
     expect(h.sendMessageSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps an entity due when delivering its records fails", async () => {
+    const person = await People.create({ nom: "Dupont", prenom: "Jean" });
+    await followPerson(person._id);
+    await seed("people", person._id.toString(), ["A"]);
+    h.callPeople.mockResolvedValue([
+      record({ source_id: "NEW", source_date: BEFORE })
+    ]);
+    const find = vi.spyOn(User, "find").mockImplementationOnce(() => {
+      throw new Error("db down");
+    });
+
+    await expect(
+      runRetroactiveCheck("Telegram", opts, NO_DAILY, ALL)
+    ).rejects.toThrow("db down");
+    find.mockRestore();
+
+    const state = await RetroactiveCheck.findOne({ kind: "people" }).lean();
+    expect(state?.checkedAt.Telegram?.getTime()).toBe(PREV.getTime());
+    expect(state?.seen.map((s) => s.id)).toEqual(["A"]);
+
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, ALL);
+    expect(h.sendMessageSpy).toHaveBeenCalledTimes(1);
+    expect(sentTexts()[0]).toContain("a posteriori");
+  });
+
+  it("stops looking up once the duration budget is spent", async () => {
+    const people = await People.create([
+      { nom: "A", prenom: "Jean" },
+      { nom: "B", prenom: "Jean" }
+    ]);
+    await makeUser({
+      followedPeople: people.map((p) => ({
+        peopleId: p._id,
+        lastUpdate: new Date()
+      }))
+    });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    h.callPeople.mockImplementation(() => {
+      vi.setSystemTime(Date.now() + 2_000);
+      return Promise.resolve([]);
+    });
+
+    try {
+      const [people_, organisations] = await runRetroactiveCheck(
+        "Telegram",
+        opts,
+        NO_DAILY,
+        { dailyShare: 1, maxPerRun: 100, maxDurationMs: 1_000 }
+      );
+      expect(people_).toMatchObject({ checked: 1, outOfTime: true });
+      expect(organisations.checked).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(h.callPeople).toHaveBeenCalledTimes(1);
+    const payloads = h.umamiLogAsync.mock.calls.map(
+      (c) =>
+        ((c as unknown[])[0] as { payload: Record<string, unknown> }).payload
+    );
+    expect(payloads[0]).toMatchObject({ kind: "people", out_of_time: true });
+  });
+
+  it("routes a WhatsApp user near the end of their window to pending", async () => {
+    const person = await People.create({ nom: "Dupont", prenom: "Jean" });
+    const whatsApp = (lastEngagementAt: Date) =>
+      followPerson(person._id, {
+        messageApp: "WhatsApp",
+        lastEngagementAt,
+        waitingReengagement: true
+      });
+    const closing = await whatsApp(
+      new Date(Date.now() - 24 * 3600_000 + 5 * 60_000)
+    );
+    const open = await whatsApp(new Date(Date.now() - 3600_000));
+    await seed("people", person._id.toString(), ["A"], { WhatsApp: PREV });
+    h.callPeople.mockResolvedValue([
+      record({ source_id: "NEW", source_date: BEFORE })
+    ]);
+
+    await runRetroactiveCheck("WhatsApp", opts, NO_DAILY, ALL);
+
+    expect(h.sendMessageSpy).toHaveBeenCalledTimes(1);
+    expect((h.sendMessageSpy.mock.calls[0] as unknown[])[0]).toMatchObject({
+      chatId: open.chatId
+    });
+    const pending = await User.findById(closing._id).lean();
+    expect(pending?.pendingNotifications).toHaveLength(1);
+    const sent = await User.findById(open._id).lean();
+    expect(sent?.pendingNotifications ?? []).toHaveLength(0);
   });
 
   it("lets every app deliver a record found by another app's check", async () => {
@@ -373,8 +471,8 @@ describe("runRetroactiveCheck: people", () => {
       record({ source_id: "NEW", source_date: BEFORE })
     ]);
 
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, ALL);
-    await runRetroactiveCheck("Matrix", opts, new Date(), NO_DAILY, ALL);
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, ALL);
+    await runRetroactiveCheck("Matrix", opts, NO_DAILY, ALL);
 
     const apps = (h.sendMessageSpy.mock.calls as unknown as unknown[][]).map(
       (c) => (c[0] as { messageApp: MessageApp }).messageApp
@@ -392,13 +490,7 @@ describe("runRetroactiveCheck: people", () => {
       record({ source_id: "TODAY", source_date: BEFORE })
     ]);
 
-    await runRetroactiveCheck(
-      "Telegram",
-      opts,
-      new Date(),
-      new Set(["TODAY"]),
-      ALL
-    );
+    await runRetroactiveCheck("Telegram", opts, new Set(["TODAY"]), ALL);
 
     expect(h.sendMessageSpy).not.toHaveBeenCalled();
   });
@@ -421,11 +513,15 @@ describe("runRetroactiveCheck: people", () => {
     await seed("people", b._id.toString(), [], {
       Telegram: new Date("2026-02-01")
     });
-    const settings = { dailyShare: 1 / 3, maxPerRun: 100 };
+    const settings = {
+      dailyShare: 1 / 3,
+      maxPerRun: 100,
+      maxDurationMs: 60_000
+    };
 
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, settings);
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, settings);
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, settings);
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, settings);
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, settings);
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, settings);
 
     expect(h.callPeople.mock.calls.map((call) => call[0] as string)).toEqual([
       "Jean C",
@@ -447,7 +543,6 @@ describe("runRetroactiveCheck: people", () => {
     const [summary] = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );
@@ -466,7 +561,6 @@ describe("runRetroactiveCheck: people", () => {
     const [summary] = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );
@@ -482,7 +576,6 @@ describe("runRetroactiveCheck: people", () => {
     const [summary] = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );
@@ -498,7 +591,6 @@ describe("runRetroactiveCheck: people", () => {
     const [summary] = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );
@@ -516,7 +608,6 @@ describe("runRetroactiveCheck: people", () => {
     const [summary] = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );
@@ -533,7 +624,7 @@ describe("runRetroactiveCheck: people", () => {
     await followPerson(person._id);
     await seed("people", person._id.toString(), []);
 
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, ALL);
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, ALL);
 
     expect(h.logWarningForAppsSpy).not.toHaveBeenCalled();
   });
@@ -550,9 +641,10 @@ describe("runRetroactiveCheck: people", () => {
       }))
     });
 
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, {
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, {
       dailyShare: 1,
-      maxPerRun: 1
+      maxPerRun: 1,
+      maxDurationMs: 60_000
     });
 
     expect(h.callPeople).toHaveBeenCalledTimes(1);
@@ -562,13 +654,63 @@ describe("runRetroactiveCheck: people", () => {
     );
   });
 
+  it("repeats the capped-rotation warning only when it changes or a week passes", async () => {
+    const people = await People.create([
+      { nom: "A", prenom: "Jean" },
+      { nom: "B", prenom: "Jean" },
+      { nom: "C", prenom: "Jean" }
+    ]);
+    const follow = (ids: mongoose.Types.ObjectId[]) =>
+      makeUser({
+        followedPeople: ids.map((peopleId) => ({
+          peopleId,
+          lastUpdate: new Date()
+        }))
+      });
+    await follow([people[0]._id, people[1]._id]);
+    const capped = { dailyShare: 1, maxPerRun: 1, maxDurationMs: 60_000 };
+    const capWarnings = () =>
+      h.logWarningForAppsSpy.mock.calls.filter((c) =>
+        String((c as unknown[])[1]).includes("a full rotation takes")
+      );
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-21T08:00:00Z"));
+      await runRetroactiveCheck("Telegram", opts, NO_DAILY, capped);
+      await runRetroactiveCheck("Telegram", opts, NO_DAILY, capped);
+      expect(capWarnings()).toHaveLength(1);
+
+      // Another app has its own warning.
+      await runRetroactiveCheck("WhatsApp", opts, NO_DAILY, capped);
+
+      await follow([people[2]._id]);
+      await runRetroactiveCheck("Telegram", opts, NO_DAILY, capped);
+      expect(capWarnings()).toHaveLength(2);
+      expect(String((capWarnings()[1] as unknown[])[1])).toContain(
+        "a full rotation takes 3 runs"
+      );
+
+      vi.setSystemTime(new Date("2026-12-27T08:00:00Z"));
+      await runRetroactiveCheck("Telegram", opts, NO_DAILY, capped);
+      expect(capWarnings()).toHaveLength(2);
+
+      vi.setSystemTime(new Date("2026-12-28T08:00:01Z"));
+      await runRetroactiveCheck("Telegram", opts, NO_DAILY, capped);
+      expect(capWarnings()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does nothing when disabled", async () => {
     const person = await People.create({ nom: "Dupont", prenom: "Jean" });
     await followPerson(person._id);
 
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, {
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, {
       dailyShare: 0,
-      maxPerRun: 20
+      maxPerRun: 20,
+      maxDurationMs: 60_000
     });
 
     expect(h.callPeople).not.toHaveBeenCalled();
@@ -583,7 +725,7 @@ describe("runRetroactiveCheck: people", () => {
       record({ source_id: "NEW", source_date: BEFORE })
     ]);
 
-    await runRetroactiveCheck("Telegram", opts, new Date(), NO_DAILY, ALL);
+    await runRetroactiveCheck("Telegram", opts, NO_DAILY, ALL);
 
     expect(h.umamiLogAsync).toHaveBeenCalledWith({
       event: "/retroactive-check",
@@ -593,7 +735,8 @@ describe("runRetroactiveCheck: people", () => {
         followed_nb: 1,
         checked_nb: 1,
         records_nb: 1,
-        vanished_nb: 0
+        vanished_nb: 0,
+        out_of_time: false
       }
     });
   });
@@ -629,13 +772,11 @@ describe("runRetroactiveCheck: organisations", () => {
     });
     h.callOrganisation.mockResolvedValue([shared]);
 
-    const summaries = await runRetroactiveCheck(
-      "Telegram",
-      opts,
-      new Date(),
-      NO_DAILY,
-      { dailyShare: 0.5, maxPerRun: 100 }
-    );
+    const summaries = await runRetroactiveCheck("Telegram", opts, NO_DAILY, {
+      dailyShare: 0.5,
+      maxPerRun: 100,
+      maxDurationMs: 60_000
+    });
 
     expect(h.callOrganisation).toHaveBeenCalledTimes(1);
     expect(h.callOrganisation).toHaveBeenCalledWith(WID, "Telegram");
@@ -659,7 +800,6 @@ describe("runRetroactiveCheck: organisations", () => {
     const summaries = await runRetroactiveCheck(
       "Telegram",
       opts,
-      new Date(),
       NO_DAILY,
       ALL
     );

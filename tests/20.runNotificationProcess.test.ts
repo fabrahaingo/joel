@@ -195,6 +195,51 @@ describe("runNotificationProcess — full run", () => {
     expect(alertCursor.getTime()).toBeGreaterThan(peopleCursor.getTime());
   });
 
+  it("holds the meta cursor without alerting when only today's edition is missing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 21, 8, 35));
+    h.getMeta.mockResolvedValueOnce({
+      items: [{ id: "m" }],
+      requestedDays: 8,
+      failedDates: ["2026-12-21"]
+    });
+    try {
+      await runNotificationProcess(["WhatsApp"], {
+        whatsAppAPI: {} as unknown as WhatsAppAPI
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(h.logErrorForAppsSpy).not.toHaveBeenCalled();
+    const alertCursor = (h.notifyAlert.mock.calls[0] as unknown[])[6] as Date;
+    expect(alertCursor.getTime()).toBe(new Date(2026, 11, 21).getTime() - 1);
+  });
+
+  it("reports only the past days of a meta gap that also misses today", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 21, 8, 35));
+    h.getMeta.mockResolvedValueOnce({
+      items: [{ id: "m" }],
+      requestedDays: 8,
+      failedDates: ["2026-12-21", "2026-12-19"]
+    });
+    try {
+      await runNotificationProcess(["WhatsApp"], {
+        whatsAppAPI: {} as unknown as WhatsAppAPI
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(h.logErrorForAppsSpy).toHaveBeenCalledWith(
+      ["WhatsApp"],
+      expect.stringMatching(/1\/8 day\(s\) of meta publications \(2026-12-19\)/)
+    );
+    const alertCursor = (h.notifyAlert.mock.calls[0] as unknown[])[6] as Date;
+    expect(alertCursor.getTime()).toBe(new Date(2026, 11, 19).getTime() - 1);
+  });
+
   it("skips the record handlers when no day of the range could be fetched", async () => {
     h.getRecords.mockResolvedValueOnce({
       items: [],
@@ -273,7 +318,7 @@ describe("runNotificationProcess: retroactive check", () => {
     ]);
     const dailyIds = (
       h.retroCheck.mock.calls[0] as unknown[]
-    )[3] as Set<string>;
+    )[2] as Set<string>;
     expect([...dailyIds].sort()).toEqual(["a", "b"]);
   });
 
@@ -294,7 +339,7 @@ describe("runNotificationProcess: retroactive check", () => {
     await runNotificationProcess(["Telegram"], { telegramBotToken: "TOK" });
     expect(h.retroCheck).toHaveBeenCalledTimes(1);
     expect(
-      ((h.retroCheck.mock.calls[0] as unknown[])[3] as Set<string>).size
+      ((h.retroCheck.mock.calls[0] as unknown[])[2] as Set<string>).size
     ).toBe(0);
   });
 
