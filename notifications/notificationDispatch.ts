@@ -19,9 +19,15 @@ import { logError } from "../utils/debugLogger.ts";
  * `keys` limits delivery to these follow keys (People id or wikidataId). An
  * organisation record also names organisations that were not checked, and
  * their followers must not get it through this path.
+ *
+ * `windowHeadroomMs` routes a WhatsApp user to the pending path when less than
+ * that much of their 24h window is left. Nothing moves a follow's cursor on
+ * this path, so a free message the send guard skips is lost rather than
+ * retried: the user must be routed while the send is still sure to fit.
  */
 export interface RetroactiveScope {
   keys?: ReadonlySet<string>;
+  windowHeadroomMs?: number;
 }
 
 export const RETROACTIVE_HEADER =

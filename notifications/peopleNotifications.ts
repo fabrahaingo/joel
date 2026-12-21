@@ -211,7 +211,9 @@ export async function notifyPeopleUpdates(
     const now = windowNow;
 
     const reengagementExpired =
-      now.getTime() - task.userInfo.lastEngagementAt.getTime() >
+      now.getTime() -
+        task.userInfo.lastEngagementAt.getTime() +
+        (retroactive?.windowHeadroomMs ?? 0) >
       WHATSAPP_REENGAGEMENT_TIMEOUT_WITH_MARGIN_MS;
 
     // WH user must be re-engaged before sending notifications

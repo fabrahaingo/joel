@@ -25,18 +25,12 @@ import {
   getJORFRecordsFromDate,
   JORFRangeResult
 } from "../utils/JORFSearch.utils.ts";
-import { formatDuration, JORFtoDate } from "../utils/date.utils.ts";
+import {
+  dateToString,
+  formatDuration,
+  JORFtoDate
+} from "../utils/date.utils.ts";
 
-/**
- * Runs one JORFSearch range fetch, downgrading every failure mode to an empty
- * item list so the rest of the run can proceed.
- *
- * A partial range still yields its items: serving the users whose follows were
- * published on a reachable day beats serving nobody. The gap is reported so it
- * can be replayed with NOTIFICATIONS_SHIFT_DAYS, because handlers move each
- * follow's `lastUpdate` forward on delivery and will not revisit the missed
- * days on their own.
- */
 /**
  * Newest instant a range is known to cover completely.
  *
@@ -59,12 +53,25 @@ export function coverageCursorFor(
   );
 }
 
+/**
+ * Runs one range fetch, downgrading every failure mode to an empty item list so
+ * the rest of the run can proceed.
+ *
+ * A partial range still yields its items: serving the users whose follows were
+ * published on a reachable day beats serving nobody. The coverage cursor stops
+ * before the oldest missing day, so a later run fetches it again.
+ *
+ * `pendingDay` (YMD) names a day whose edition may legitimately not be out yet
+ * when the run starts. Missing it still holds the cursor, but it is not
+ * reported and does not degrade the run unless an earlier day is missing too.
+ */
 async function fetchRange<T>(
   label: string,
   source: string,
   fetch: () => Promise<JORFRangeResult<T>>,
   targetApps: MessageApp[],
-  windowNow: Date
+  windowNow: Date,
+  pendingDay?: string
 ): Promise<{ items: T[]; coverageCursor: Date; degraded: boolean }> {
   let range: JORFRangeResult<T>;
   try {
@@ -82,19 +89,25 @@ async function fetchRange<T>(
     return { items: range.items, coverageCursor: windowNow, degraded: false };
   }
 
+  const coverageCursor = coverageCursorFor(windowNow, range.failedDates);
+  const gaps = range.failedDates.filter((day) => day !== pendingDay);
+  if (gaps.length === 0) {
+    return { items: range.items, coverageCursor, degraded: false };
+  }
+
   const allDaysFailed = range.failedDates.length === range.requestedDays;
   await logErrorForApps(
     targetApps,
     allDaysFailed
       ? `${source} is unreachable for ${label}: no day of the range could be fetched, the matching notifications are skipped for this run.`
-      : `${source} returned no data for ${String(range.failedDates.length)}/${String(range.requestedDays)} day(s) of ${label} (${range.failedDates.join(", ")}). Notifications are sent for the days that were fetched, and follows are not advanced past ${range.failedDates.reduce((a, b) => (a < b ? a : b))} so the gap is picked up on a later run.`
+      : `${source} returned no data for ${String(gaps.length)}/${String(range.requestedDays)} day(s) of ${label} (${gaps.join(", ")}). Notifications are sent for the days that were fetched, and follows are not advanced past ${range.failedDates.reduce((a, b) => (a < b ? a : b))} so the gap is picked up on a later run.`
   );
 
   // A fully failed range is indistinguishable from "nothing was published", and
   // handlers no-op on an empty list either way.
   return {
     items: allDaysFailed ? [] : range.items,
-    coverageCursor: coverageCursorFor(windowNow, range.failedDates),
+    coverageCursor,
     degraded: true
   };
 }
@@ -273,7 +286,11 @@ export async function runNotificationProcess(
       "Legifrance",
       () => getJORFMetaRecordsFromDate(startDate, targetApps),
       targetApps,
-      start
+      start,
+      // On the morning of a JO-free day such as a Monday, Legifrance may not
+      // list it as JO-free yet, and on other days the edition may not be online
+      // yet: either way today looks like a gap until a later run.
+      dateToString(start, "YMD")
     );
 
     const failedHandlers = await notifyAllFollows(
@@ -305,12 +322,7 @@ export async function runNotificationProcess(
     const dailySourceIds = new Set(records.items.map((r) => r.source_id));
     for (const app of targetApps) {
       try {
-        await runRetroactiveCheck(
-          app,
-          messageAppsOptions,
-          start,
-          dailySourceIds
-        );
+        await runRetroactiveCheck(app, messageAppsOptions, dailySourceIds);
       } catch (error) {
         degradations.push(`${app} retroactive check`);
         await logError(app, "Error running the retroactive check", error);
