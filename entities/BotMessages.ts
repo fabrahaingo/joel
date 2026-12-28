@@ -23,6 +23,6 @@ Bonne veille avec JOÉL ! 🤖`,
   FOLLOW_TELEGRAM = `Rejoignez notre channel officiel pour rester au courant des nouveautés [@joel_news](https://t.me/joel_news)`,
   FOLLOW_WHATSAPP = `Rejoignez notre channel officiel pour rester au courant des nouveautés.`,
 
-  URL_PRIVACY_POLICY = "https://joel.hellofabien.fr/politique-confidentialite.html",
-  URL_GCU = "https://joel.hellofabien.fr/conditions-generales-utilisation.html"
+  URL_PRIVACY_POLICY = "https://www.joel-officiel.fr/politique-confidentialite.html",
+  URL_GCU = "https://www.joel-officiel.fr/conditions-generales-utilisation.html"
 }

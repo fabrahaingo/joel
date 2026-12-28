@@ -364,7 +364,7 @@ export async function sendTagUpdates(
   if (tagList.length === 0) return true;
 
   let notification_text =
-    "📢 Nouvelles publications parmi les fonctions que suivez :\n\n";
+    "📢 Nouvelles publications parmi les fonctions que vous suivez :\n\n";
 
   const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
 
