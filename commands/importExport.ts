@@ -35,7 +35,7 @@ export const exportCommand = async (session: ISession): Promise<void> => {
   if (matchingUsers.length > 0) {
     await logError(
       session.messageApp,
-      `Un code d'export généré (${code})est entré en collision avec un autre utilisateur: ` +
+      `Un code d'export généré (${code}) est entré en collision avec un autre utilisateur: ` +
         matchingUsers.map((u) => u._id.toString()).join(",")
     );
     for (const matchingUser of matchingUsers) {
@@ -43,8 +43,9 @@ export const exportCommand = async (session: ISession): Promise<void> => {
       await matchingUser.save();
     }
     await session.sendMessage(
-      "Une erreur est survenue lors de l'export. Veuillez réessayer la commande /export ou Export."
+      "Une erreur est survenue lors de l'export. Veuillez réessayer la commande /export ou Exporter."
     );
+    return;
   }
 
   const expirationDate = new Date(Date.now() + EXPORT_CODE_VALIDITY_MS);
@@ -105,7 +106,7 @@ async function handleImporterCode(
   }
   if (matchingUsers.length > 1) {
     await session.sendMessage(
-      "Une erreur est survenue. Veuillez réessayez avec la commande *Exporter* ou /export"
+      "Une erreur est survenue. Veuillez réessayer avec la commande *Exporter* ou /export"
     );
     await logError(
       session.messageApp,

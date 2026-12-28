@@ -385,7 +385,7 @@ export async function sendOrganisationUpdate(
 
   let notification_text = retroactive
     ? `${RETROACTIVE_HEADER} parmi les organisations que vous suivez :\n\n`
-    : "📢 Nouvelles publications parmi les organisations que suivez :\n\n";
+    : "📢 Nouvelles publications parmi les organisations que vous suivez :\n\n";
 
   const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
 

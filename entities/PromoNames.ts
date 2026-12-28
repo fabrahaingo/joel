@@ -214,7 +214,7 @@ export const List_Promos_INSP_ENA: Promo_ENA_INSP[] = [
     onJORF: true
   },
   {
-    name: "Antoin de Saint Exupéry",
+    name: "Antoine de Saint Exupéry",
     period: "1992-1994",
     school: "ENA",
     onJORF: true

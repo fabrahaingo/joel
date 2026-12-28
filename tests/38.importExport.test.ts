@@ -87,6 +87,9 @@ describe("exportCommand", () => {
     const fresh = await User.findById(user._id);
     await exportCommand(makeSession(fresh));
     expect(logErrorSpy).toHaveBeenCalled();
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    const refreshed = await User.findById(user._id);
+    expect(refreshed?.transferData).toBeUndefined();
   });
 });
 
