@@ -16,12 +16,7 @@ import {
   WhatsAppSession
 } from "../entities/WhatsAppSession.ts";
 import { startDailyNotificationJobs } from "../notifications/notificationScheduler.ts";
-import {
-  flushDebugLogs,
-  logError,
-  logWarning,
-  sendTelegramDebugMessage
-} from "../utils/debugLogger.ts";
+import { flushDebugLogs, logError, logWarning } from "../utils/debugLogger.ts";
 import { handleIncomingMessage } from "../utils/messageWorkflow.ts";
 import { getCachedStats } from "../commands/stats.ts";
 import { createTtlDedup } from "../utils/webhookDedup.ts";
@@ -215,13 +210,34 @@ await (async function () {
           return;
         }
 
+        const rawPayload = (
+          (req as ExtendedRequest).rawBody ??
+          Buffer.from(JSON.stringify(postData))
+        ).toString("utf8");
+        // Nothing in the payload is read before its signature is checked.
+        if (
+          !(await whatsAppAPI.verifyRequestSignature(rawPayload, signature))
+        ) {
+          if (process.env.ALLOW_UNSIGNED_WEBHOOKS) {
+            // Silent signature errors in development
+            res.sendStatus(200);
+            return;
+          }
+          res.sendStatus(401);
+          return;
+        }
+
         const incomingData = getBaseIncomingData(postData);
 
+        // Meta redelivers anything not answered with a 2xx: a payload that
+        // cannot be processed is acknowledged and dropped.
         if (incomingData.emissionTimestamp == null) {
+          res.sendStatus(200);
           await logError("WhatsApp", "Received event with null timestamp");
           return;
         }
         if (incomingData.apiPhoneId == null) {
+          res.sendStatus(200);
           await logError(
             "WhatsApp",
             "Received message with null target phone id"
@@ -229,6 +245,7 @@ await (async function () {
           return;
         }
         if (incomingData.apiPhoneNumber == null) {
+          res.sendStatus(200);
           await logError(
             "WhatsApp",
             "Received message with null target phone number"
@@ -237,11 +254,13 @@ await (async function () {
         }
 
         if (incomingData.apiPhoneNumber !== WHATSAPP_PHONE_NUMBER) {
+          res.sendStatus(200);
           if (incomingMessageTargets.has(incomingData.apiPhoneNumber)) return;
-          const logText = `Received incoming WH webhook event for non-production phone number ${incomingData.apiPhoneNumber} and id ${incomingData.apiPhoneId}. Future events will be ignored.`;
-          console.log(logText);
-          await sendTelegramDebugMessage(logText);
           incomingMessageTargets.add(incomingData.apiPhoneNumber);
+          await logWarning(
+            "WhatsApp",
+            `Received incoming WH webhook event for non-production phone number ${incomingData.apiPhoneNumber} and id ${incomingData.apiPhoneId}. Future events will be ignored.`
+          );
           return;
         } else if (WHATSAPP_PHONE_ID !== incomingData.apiPhoneId) {
           await logError(
@@ -250,10 +269,6 @@ await (async function () {
           );
         }
 
-        const rawPayload = (
-          (req as ExtendedRequest).rawBody ??
-          Buffer.from(JSON.stringify(postData))
-        ).toString("utf8");
         await whatsAppAPI.post(postData, rawPayload, signature);
 
         res.sendStatus(200);
@@ -321,8 +336,8 @@ await (async function () {
           return;
         }
 
-        const challengeNumber = challenge ? parseInt(challenge) : NaN;
-        if (challenge === undefined || isNaN(challengeNumber)) {
+        // Meta sends a decimal challenge and expects it echoed verbatim.
+        if (challenge === undefined || !/^\d+$/.test(challenge)) {
           res.status(403).send("Forbidden");
           return;
         }
@@ -333,7 +348,7 @@ await (async function () {
             verifyToken === WHATSAPP_VERIFY_TOKEN
           ) {
             console.log("WhatsApp : Successful webhook verification");
-            res.send(challenge);
+            res.type("text/plain").send(challenge);
             return;
           } else {
             res.status(403).send("Forbidden");
