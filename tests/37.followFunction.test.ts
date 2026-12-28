@@ -15,6 +15,7 @@ import {
   followFunctionCommand,
   followFunctionFromStrCommand
 } from "../commands/followFunction.ts";
+import { processMessage } from "../commands/Commands.ts";
 import { handleFollowUpMessage } from "../entities/FollowUpManager.ts";
 import type { ISession, IUser } from "../types.ts";
 
@@ -64,6 +65,20 @@ describe("followFunctionCommand", () => {
     sendSpy.mockRejectedValueOnce(new Error("x"));
     await followFunctionCommand(makeSession(null));
     expect(logErrorSpy).toHaveBeenCalled();
+  });
+});
+
+describe("function links", () => {
+  it("follow every function through the message a link sends", async () => {
+    const user = await makeUserDoc();
+    const session = makeSession(await User.findById(user._id));
+    for (const tag of Object.values(FunctionTags)) {
+      await processMessage(session, `Bonjour JOEL! RechercherF ${tag}`);
+    }
+    const refreshed = await User.findById(user._id);
+    expect(refreshed?.followedFunctions.map((f) => f.functionTag)).toEqual(
+      Object.values(FunctionTags)
+    );
   });
 });
 

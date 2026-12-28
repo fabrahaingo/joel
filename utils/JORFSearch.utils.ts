@@ -627,7 +627,8 @@ interface WikiDataAPIResponse {
   success: number;
   search: {
     id: WikidataId;
-    match: { language?: string; text?: string };
+    // A search by id matches with type "entityId" and has no language.
+    match: { type?: string; language?: string; text?: string };
   }[];
 }
 
@@ -673,7 +674,10 @@ export async function searchOrganisationWikidataId(
           }
           return r.data.search.reduce<{ nom: string; id: WikidataId }[]>(
             (acc, entry) => {
-              if (entry.match.language === "fr" && entry.match.text != null) {
+              const isMatch =
+                entry.match.language === "fr" ||
+                entry.match.type === "entityId";
+              if (isMatch && entry.match.text != null) {
                 acc.push({ nom: entry.match.text, id: entry.id });
               }
               return acc;

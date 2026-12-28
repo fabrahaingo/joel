@@ -357,6 +357,26 @@ describe("search then follow", () => {
 });
 
 describe("organisation search", () => {
+  it("finds an organisation by its Wikidata id", async () => {
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: 1,
+        search: [
+          { id: "Q643290", match: { type: "entityId", text: "Q643290" } }
+        ]
+      },
+      request: {}
+    });
+    getSpy.mockResolvedValueOnce({
+      data: [{ name: "RATP", id: "Q643290" }],
+      request: {}
+    });
+
+    expect(await searchOrganisationWikidataId("Q643290", "Telegram")).toEqual([
+      { nom: "RATP", wikidataId: "Q643290" }
+    ]);
+  });
+
   it("sends the query as one encoded parameter and strips markup from names", async () => {
     getSpy.mockResolvedValueOnce({
       data: {
