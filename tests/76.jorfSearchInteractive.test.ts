@@ -31,7 +31,8 @@ vi.mock("../utils/debugLogger.ts", () => ({
 import {
   callJORFSearchPeople,
   keepTypingWhileRetrying,
-  resetJORFSearchPeopleCache
+  resetJORFSearchPeopleCache,
+  searchOrganisationWikidataId
 } from "../utils/JORFSearch.utils.ts";
 import {
   jorfSearchHealth,
@@ -352,5 +353,37 @@ describe("search then follow", () => {
     const text = String(sendSpy.mock.calls.at(-1)?.[0]);
     expect(text).toContain("Vous suivez *Jean Dupont*");
     expect(text).toContain("(1 abonné)");
+  });
+});
+
+describe("organisation search", () => {
+  it("sends the query as one encoded parameter and strips markup from names", async () => {
+    getSpy.mockResolvedValueOnce({
+      data: {
+        success: 1,
+        search: [{ id: "Q42", match: { language: "fr", text: "x" } }]
+      },
+      request: {}
+    });
+    getSpy.mockResolvedValueOnce({
+      data: [{ name: "Agence [clic](https://exemple.fr) *X*", id: "Q42" }],
+      request: {}
+    });
+
+    const result = await searchOrganisationWikidataId(
+      "Sport & Co#limit=1",
+      "Telegram"
+    );
+
+    const wikidataUrl = new URL(
+      (getSpy.mock.calls[0] as unknown[])[0] as string
+    );
+    expect(wikidataUrl.searchParams.get("search")).toBe("Sport & Co#limit=1");
+    expect(wikidataUrl.searchParams.get("limit")).toBe("50");
+    const jorfUrl = new URL((getSpy.mock.calls[1] as unknown[])[0] as string);
+    expect(jorfUrl.searchParams.getAll("ids[]")).toEqual(["Q42"]);
+    expect(result).toEqual([
+      { nom: "Agence clic(https://exemple.fr) X", wikidataId: "Q42" }
+    ]);
   });
 });
