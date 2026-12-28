@@ -10,6 +10,10 @@ import umami from "../utils/umami.ts";
 import { mongodbConnect, mongodbDisconnect } from "../db.ts";
 import { startDailyNotificationJobs } from "../notifications/notificationScheduler.ts";
 import User from "../models/User.ts";
+import {
+  migrateUpgradedRoom,
+  RoomCreateEvent
+} from "../utils/matrixRoomUpgrade.ts";
 import { IUser } from "../types.ts";
 import { KEYBOARD_KEYS } from "../entities/Keyboard.ts";
 import {
@@ -137,22 +141,14 @@ AutojoinUpgradedRoomsMixin.setupOnClient(client); // optional but nice to have
 // Before we start the bot, register our command handler
 client.on("room.event", handleCommand);
 
-// Migrate your per-room state when the upgrade completes
+// Migrate the users of a room once its upgrade completes
 client.on(
   "room.upgraded",
-  (
-    newRoomId: string,
-    createEvent: { content?: { predecessor?: { room_id?: string } } }
-  ) =>
-    void (async () => {
-      const oldRoomId = createEvent.content?.predecessor?.room_id;
-      if (!oldRoomId) return;
-
-      await User.updateMany(
-        { roomId: oldRoomId },
-        { $set: { roomId: newRoomId } }
-      );
-    })()
+  (newRoomId: string, createEvent: RoomCreateEvent) =>
+    void migrateUpgradedRoom(client, matrixApp, newRoomId, createEvent).catch(
+      (error: unknown) =>
+        logWarning(matrixApp, `Room upgrade to ${newRoomId} failed`, error)
+    )
 );
 
 // Handle bot being invited to a new room
