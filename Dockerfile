@@ -29,6 +29,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY --from=builder /app/dist ./dist
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/joel-entrypoint
 
 ENV NODE_ENV=production
 
@@ -39,4 +40,5 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD ["node", "dist/scripts/healthcheck.js", "telegram", "whatsapp", "matrix"]
 
+ENTRYPOINT ["joel-entrypoint"]
 CMD ["npm", "run", "start:prod"]
