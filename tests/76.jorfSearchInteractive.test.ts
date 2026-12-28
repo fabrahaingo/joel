@@ -155,6 +155,17 @@ describe("people lookup cache", () => {
     expect(getSpy).toHaveBeenCalledTimes(2);
   });
 
+  it("fetches and stores invisible whitespace as a plain space", async () => {
+    getSpy.mockResolvedValue({ data: [], request: {} });
+
+    await callJORFSearchPeople("Jean \uFEFFDupont", "Telegram", cached);
+    await callJORFSearchPeople("Jean\u2028Dupont", "Telegram", cached);
+
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    const url = (getSpy.mock.calls[0] as unknown[])[0] as string;
+    expect(new URL(url).pathname.toLowerCase()).toBe("/name/jean%20dupont");
+  });
+
   it("stores an empty answer", async () => {
     getSpy.mockResolvedValue({ data: [], request: {} });
 

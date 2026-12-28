@@ -207,9 +207,12 @@ export function resetJORFSearchPeopleCache(): void {
   peopleInFlight.clear();
 }
 
-/** Same normalisation as the request URL, so equivalent spellings share a key. */
+/**
+ * The path of the request URL itself: two names share an entry only when they
+ * fetch the same URL, so no spelling can store its answer under another one.
+ */
 function peopleCacheKey(peopleName: string): string {
-  return cleanPeopleNameJORFURL(peopleName).replace(/\s+/g, " ");
+  return new URL(getJORFSearchLinkPeople(peopleName)).pathname;
 }
 
 function readPeopleCache(key: string): JORFSearchItem[] | null {
@@ -252,13 +255,16 @@ export async function callJORFSearchPeople(
     );
   }
 
-  const key = peopleCacheKey(peopleName);
+  // One spelling for both the request and the key: any whitespace (including
+  // the invisible kinds a URL keeps percent-encoded) becomes a single space.
+  const name = peopleName.replace(/\s+/g, " ");
+  const key = peopleCacheKey(name);
   const cached = readPeopleCache(key);
   if (cached !== null) return cached;
 
   let pending = peopleInFlight.get(key);
   if (pending === undefined) {
-    pending = fetchJORFSearchPeople(peopleName, messageApp, options);
+    pending = fetchJORFSearchPeople(name, messageApp, options);
     peopleInFlight.set(key, pending);
     try {
       const lookup = await pending;
