@@ -199,6 +199,32 @@ describe("importCommand + handleImporterCode", () => {
     expect(refreshedSrc?.transferData).toBeUndefined();
   });
 
+  it("keeps the recipient's own text alerts and adds the new ones", async () => {
+    const src = await makeUserDoc();
+    await src.addFollowedAlertString("budget");
+    await src.addFollowedAlertString("Nouméa");
+    src.transferData = {
+      code: "ALERTS",
+      expiresAt: new Date(Date.now() + 60_000)
+    };
+    await src.save();
+
+    const dest = await makeUserDoc();
+    await dest.addFollowedAlertString("cybersécurité");
+    await dest.addFollowedAlertString("Budget");
+
+    const session = makeSession(await User.findById(dest._id));
+    await startImport(session);
+    await handleFollowUpMessage(session, "ALERTS");
+
+    const refreshed = await User.findById(dest._id);
+    expect(refreshed?.followedMeta.map((m) => m.alertString)).toEqual([
+      "cybersécurité",
+      "Budget",
+      "Nouméa"
+    ]);
+  });
+
   it("creates the recipient account when none exists (pushes all follows)", async () => {
     await exportingUser();
     const session = makeSession(null);

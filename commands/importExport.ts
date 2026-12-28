@@ -198,7 +198,19 @@ function copyFollowData(target: IUser, source: IUser): void {
     targetFollowedNames.add(normalizedName);
   });
 
-  target.followedMeta = source.followedMeta;
+  const targetAlertStrings = new Set(
+    target.followedMeta.map((meta) => meta.alertString.trim().toLowerCase())
+  );
+  source.followedMeta.forEach((meta) => {
+    const normalizedAlert = meta.alertString.trim().toLowerCase();
+    if (targetAlertStrings.has(normalizedAlert)) return;
+
+    target.followedMeta.push({
+      alertString: meta.alertString,
+      lastUpdate: meta.lastUpdate
+    });
+    targetAlertStrings.add(normalizedAlert);
+  });
 
   const targetOrgIds = new Set(
     target.followedOrganisations.map((follow) => follow.wikidataId)
