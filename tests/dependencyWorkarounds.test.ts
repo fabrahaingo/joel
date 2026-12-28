@@ -11,7 +11,7 @@ interface LockPackage {
 
 interface PackageJson {
   devDependencies: Record<string, string>;
-  overrides: Record<string, string>;
+  overrides: Record<string, string | Record<string, string>>;
 }
 
 const root = new URL("../", import.meta.url);
@@ -26,9 +26,14 @@ const lockPackages = (
 
 // Ranges every installed package declares for `name` (the lockfile keeps the
 // declared spec even when an override replaces the resolved version).
-function dependentRanges(name: string): string[] {
+// With `parent`, only the copies of that package count (nested override).
+function dependentRanges(name: string, parent?: string): string[] {
   return Object.entries(lockPackages)
     .filter(([path]) => path !== "")
+    .filter(
+      ([path]) =>
+        parent === undefined || path.endsWith(`node_modules/${parent}`)
+    )
     .flatMap(([, entry]) => [
       entry?.dependencies?.[name],
       entry?.optionalDependencies?.[name]
@@ -37,10 +42,17 @@ function dependentRanges(name: string): string[] {
 }
 
 describe("temporary dependency workarounds", () => {
-  it.each(Object.entries(pkg.overrides))(
-    "override %s@%s is still needed by some dependent",
-    (name, overrideRange) => {
-      const stillNeeded = dependentRanges(name).some(
+  const overrides = Object.entries(pkg.overrides).flatMap(
+    ([key, value]): [string, string, string | undefined][] =>
+      typeof value === "string"
+        ? [[key, value, undefined]]
+        : Object.entries(value).map(([child, range]) => [child, range, key])
+  );
+
+  it.each(overrides)(
+    "override %s@%s (under %s) is still needed by some dependent",
+    (name, overrideRange, parent) => {
+      const stillNeeded = dependentRanges(name, parent).some(
         (range) => !semver.subset(range, overrideRange)
       );
       expect(
