@@ -1,4 +1,5 @@
 import "dotenv/config";
+import umami from "../utils/umami.ts";
 import { Telegraf } from "telegraf";
 import { message } from "telegraf/filters";
 import { mongodbConnect, mongodbDisconnect } from "../db.ts";
@@ -7,6 +8,7 @@ import { startDailyNotificationJobs } from "../notifications/notificationSchedul
 import { handleIncomingMessage } from "../utils/messageWorkflow.ts";
 import { createChatQueue } from "../utils/chatQueue.ts";
 import {
+  flushDebugLogs,
   logError,
   logTelegramDebugStatus,
   logWarning
@@ -62,6 +64,8 @@ await (async () => {
         healthServer?.close();
         // Commands run outside Telegraf's loop; let them finish their writes.
         await commandQueue.idle();
+        // Deliver the analytics events and alerts still in flight.
+        await Promise.all([umami.flush(), flushDebugLogs()]);
 
         // Close DB cleanly
         await mongodbDisconnect();

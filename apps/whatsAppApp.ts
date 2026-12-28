@@ -16,6 +16,7 @@ import {
 } from "../entities/WhatsAppSession.ts";
 import { startDailyNotificationJobs } from "../notifications/notificationScheduler.ts";
 import {
+  flushDebugLogs,
   logError,
   logWarning,
   sendTelegramDebugMessage
@@ -30,6 +31,7 @@ import {
   mongoProbe
 } from "../utils/healthServer.ts";
 import { isBlankEnv } from "../utils/env.utils.ts";
+import { createChatQueue } from "../utils/chatQueue.ts";
 
 const MAX_AGE_SEC = 5 * 60;
 const DUPLICATE_MESSAGE_TTL_MS = MAX_AGE_SEC * 1000;
@@ -81,6 +83,11 @@ interface ExtendedRequest extends express.Request {
 await (async function () {
   // Register stopper
   let shuttingDown = false;
+  // Inbound commands run outside the webhook request, so Meta gets its 200 as
+  // soon as the payload signature is verified.
+  const commandQueue = createChatQueue((error) =>
+    logError("WhatsApp", "Error handling inbound message", error)
+  );
   try {
     const shutdown = async (signal: string) => {
       if (shuttingDown) return;
@@ -89,6 +96,10 @@ await (async function () {
       console.log(`WhatsApp: Received ${signal}, shutting down...`);
 
       try {
+        // Let queued commands finish their writes.
+        await commandQueue.idle();
+        await Promise.all([umami.flush(), flushDebugLogs()]);
+
         // Close DB cleanly
         await mongodbDisconnect();
 
@@ -328,15 +339,14 @@ await (async function () {
       }
     });
 
-    whatsAppAPI.on.message = async (args) => {
-      try {
-        await handleInboundMessage(whatsAppAPI, args);
-      } catch (error) {
-        // Never let a handler fault escape into `whatsAppAPI.post()`: it would
-        // turn the webhook reply into a 500 and Meta would redeliver the same
-        // payload on a schedule, replaying the same fault.
-        await logError("WhatsApp", "Error handling inbound message", error);
-      }
+    // `whatsAppAPI.post()` resolves with this handler's result, after the
+    // signature check. Returning at once lets the webhook answer 200 while the
+    // command runs; a handler fault is logged by the queue and never turns the
+    // reply into a 500 that Meta would redeliver on a schedule.
+    whatsAppAPI.on.message = (args) => {
+      commandQueue.run(chatIdFromContact(args.contact), () =>
+        handleInboundMessage(whatsAppAPI, args)
+      );
     };
 
     const handleInboundMessage = async (

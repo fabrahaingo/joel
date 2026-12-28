@@ -27,13 +27,20 @@ import { Keyboard, KEYBOARD_KEYS, KeyboardKey } from "./Keyboard.ts";
 import { MAIN_MENU_MESSAGE } from "../commands/default.ts";
 import { logError, logWarning } from "../utils/debugLogger.ts";
 import { timeDaysBetweenDates } from "../utils/date.utils.ts";
+import {
+  chatThrottleKey,
+  markSent,
+  waitForChatSlot
+} from "../utils/chatThrottle.ts";
 
 export const WHATSAPP_MESSAGE_CHAR_LIMIT = 900;
 export const WHATSAPP_MAX_LINES = 18;
-const WHATSAPP_COOL_DOWN_DELAY_SECONDS = 6; // 1 message every 6 seconds for the same user, but we'll take 1 here
+const WHATSAPP_COOL_DOWN_DELAY_SECONDS = 6; // 1 message every 6 seconds for the same user
 const WHATSAPP_BURST_MODE_DELAY_SECONDS = 0.5; // Minimum delay between messages in burst mode to avoid per-user rate limits
 
-const WHATSAPP_BURST_MODE_THRESHOLD = 10; // Number of messages to send in burst mode, before switching to full cooldown
+// Messages up to this count go out in burst mode: spaced by the burst delay,
+// with the cooldown they borrowed charged to the chat's schedule afterwards.
+const WHATSAPP_BURST_MODE_THRESHOLD = 10;
 
 const MAX_MESSAGE_RETRY = 5;
 
@@ -92,6 +99,9 @@ export const MAX_REENGAGEMENT_REMINDERS = 8;
 export const REENGAGEMENT_MAX_SENDS_PER_SWEEP = 500;
 
 export const TEMPLATE_MESSAGE_COST_EUROS = 0.0248;
+
+// costHistory keeps only the newest entries per user.
+export const COST_HISTORY_MAX_ENTRIES = 500;
 
 const WhatsAppMessageApp: MessageApp = "WhatsApp";
 
@@ -347,9 +357,17 @@ export async function sendWhatsAppMessage(
   const totalMessages = mArr.length + (options.separateMenuMessage ? 1 : 0);
   const burstMode = totalMessages <= WHATSAPP_BURST_MODE_THRESHOLD; // Limit cooldown if less than 10
 
+  // prevent hitting the WH API per-user rate limit
+  const throttleKey = chatThrottleKey(WhatsAppMessageApp, userInfo.chatId);
+  const spacingMs =
+    (burstMode
+      ? WHATSAPP_BURST_MODE_DELAY_SECONDS
+      : WHATSAPP_COOL_DOWN_DELAY_SECONDS) * 1000;
+
   let i = startChunk;
   try {
     for (; i < mArr.length; i++) {
+      await waitForChatSlot(throttleKey, spacingMs);
       if (
         i == mArr.length - 1 &&
         interactiveKeyboard != null &&
@@ -401,26 +419,17 @@ export async function sendWhatsAppMessage(
           { retryFunction, retryNumber }
         );
       }
-      await umamiLogger({
+      markSent(throttleKey, spacingMs);
+      umami.log({
         event: "/message-sent",
         messageApp: "WhatsApp",
         hasAccount: options.hasAccount
       });
-
-      if (burstMode) {
-        // prevent hitting the WH API rate limit
-        await new Promise((resolve) =>
-          setTimeout(resolve, WHATSAPP_BURST_MODE_DELAY_SECONDS * 1000)
-        );
-      } else {
-        await new Promise((resolve) =>
-          setTimeout(resolve, WHATSAPP_COOL_DOWN_DELAY_SECONDS * 1000)
-        );
-      }
     }
     const numberMessageBurst = burstMode ? totalMessages : 0;
 
     if (options.separateMenuMessage && interactiveKeyboard != null) {
+      await waitForChatSlot(throttleKey, spacingMs);
       // Narrow the union so Interactive() resolves a concrete overload.
       if (interactiveKeyboard instanceof ActionButtons) {
         resp = await sendToChatId(
@@ -458,23 +467,23 @@ export async function sendWhatsAppMessage(
           { retryFunction, retryNumber }
         );
       }
-      await umamiLogger({
+      markSent(throttleKey, spacingMs);
+      umami.log({
         event: "/message-sent",
         messageApp: "WhatsApp",
         hasAccount: options.hasAccount
       });
     }
 
-    // make up for the cooldown delay borrowed in the burst mode
+    // charge the cooldown borrowed in burst mode to the next message to this user
     if (burstMode) {
-      await new Promise((resolve) =>
-        setTimeout(
-          resolve,
+      markSent(
+        throttleKey,
+        spacingMs +
           numberMessageBurst *
             (WHATSAPP_COOL_DOWN_DELAY_SECONDS -
               WHATSAPP_BURST_MODE_DELAY_SECONDS) *
             1000
-        )
       );
     }
   } catch (error) {
@@ -542,9 +551,13 @@ export async function sendWhatsAppTemplate(
     );
   }
 
+  const throttleKey = chatThrottleKey(WhatsAppMessageApp, userInfo.chatId);
+  const spacingMs = WHATSAPP_COOL_DOWN_DELAY_SECONDS * 1000;
+
   try {
     const template_message = new Template(templateName, "fr");
 
+    await waitForChatSlot(throttleKey, spacingMs);
     const resp: ServerMessageResponse = await sendToChatId(
       whatsAppAPI,
       WHATSAPP_PHONE_ID,
@@ -571,6 +584,8 @@ export async function sendWhatsAppTemplate(
       );
     }
 
+    markSent(throttleKey, spacingMs);
+
     const costOperation: IUser["costHistory"][number] = {
       operationDate: new Date(),
       operationType: `notification_${notificationType}`,
@@ -579,7 +594,12 @@ export async function sendWhatsAppTemplate(
     await User.updateOne(
       { messageApp: "WhatsApp", chatId: userInfo.chatId },
       {
-        $push: { costHistory: costOperation },
+        $push: {
+          costHistory: {
+            $each: [costOperation],
+            $slice: -COST_HISTORY_MAX_ENTRIES
+          }
+        },
         $set: { lastReengagementSentAt: new Date() },
         $inc: { reengagementReminderCount: 1 }
       }
@@ -598,9 +618,6 @@ export async function sendWhatsAppTemplate(
       }
     });
 
-    await new Promise((resolve) =>
-      setTimeout(resolve, WHATSAPP_COOL_DOWN_DELAY_SECONDS * 1000)
-    );
     await recordSuccessfulDelivery(WhatsAppMessageApp, userInfo.chatId);
   } catch (error) {
     await logError("WhatsApp", "Error sending WH template", error);

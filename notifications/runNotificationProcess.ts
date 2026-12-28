@@ -223,20 +223,22 @@ export async function runNotificationProcess(
     // Start mdb connection if not already connected
     if (mongoose.connection.readyState.valueOf() != 1) await mongodbConnect();
 
-    if (targetApps.includes("Telegram")) {
-      try {
-        await refreshTelegramBlockedUsers(messageAppsOptions.telegramBotToken);
-      } catch (error) {
-        // Only costs us the chance to skip users who already blocked the bot:
-        // their sends fail individually and are handled per user.
-        degradations.push("Telegram blocked-user refresh");
-        await logError(
-          "Telegram",
-          "Could not refresh the Telegram blocked-user list; sends to blocked users will fail individually",
-          error
-        );
-      }
-    }
+    // Runs alongside the fetches below; the handlers start once both are done.
+    const blockedUsersRefresh = targetApps.includes("Telegram")
+      ? refreshTelegramBlockedUsers(messageAppsOptions.telegramBotToken).then(
+          () => true,
+          async (error: unknown) => {
+            // Only costs us the chance to skip users who already blocked the bot:
+            // their sends fail individually and are handled per user.
+            await logError(
+              "Telegram",
+              "Could not refresh the Telegram blocked-user list; sends to blocked users will fail individually",
+              error
+            );
+            return false;
+          }
+        )
+      : Promise.resolve(true);
 
     // Number of days to go back: 0 means we just fetch today's info
     const SHIFT_DAYS_ENV = process.env.NOTIFICATIONS_SHIFT_DAYS;
@@ -274,24 +276,29 @@ export async function runNotificationProcess(
 
     // Each source is fetched independently: one being unreachable must not cost
     // users the notifications the other one can still deliver.
-    const records = await fetchRange(
-      "JORF records",
-      "JORFSearch",
-      () => getJORFRecordsFromDate(startDate, targetApps),
-      targetApps,
-      start
-    );
-    const metaRecords = await fetchRange(
-      "meta publications",
-      "Legifrance",
-      () => getJORFMetaRecordsFromDate(startDate, targetApps),
-      targetApps,
-      start,
-      // On the morning of a JO-free day such as a Monday, Legifrance may not
-      // list it as JO-free yet, and on other days the edition may not be online
-      // yet: either way today looks like a gap until a later run.
-      dateToString(start, "YMD")
-    );
+    const [blockedUsersRefreshed, records, metaRecords] = await Promise.all([
+      blockedUsersRefresh,
+      fetchRange(
+        "JORF records",
+        "JORFSearch",
+        () => getJORFRecordsFromDate(startDate, targetApps),
+        targetApps,
+        start
+      ),
+      fetchRange(
+        "meta publications",
+        "Legifrance",
+        () => getJORFMetaRecordsFromDate(startDate, targetApps),
+        targetApps,
+        start,
+        // On the morning of a JO-free day such as a Monday, Legifrance may not
+        // list it as JO-free yet, and on other days the edition may not be online
+        // yet: either way today looks like a gap until a later run.
+        dateToString(start, "YMD")
+      )
+    ]);
+    if (!blockedUsersRefreshed)
+      degradations.push("Telegram blocked-user refresh");
 
     const failedHandlers = await notifyAllFollows(
       records.items,
@@ -473,19 +480,26 @@ export async function notifyAllFollows(
 
   // Handlers cover disjoint follow types, so one blowing up says nothing about
   // the others: run each in isolation and report the failures to the caller
-  // rather than losing every later handler's users to the first throw.
-  const failedHandlers: string[] = [];
-  for (const handler of handlers) {
-    try {
-      await handler.run();
-    } catch (error) {
-      failedHandlers.push(handler.name);
-      await logErrorForApps(
-        targetApps,
-        `Error notifying ${handler.name} follows`,
-        error
-      );
-    }
-  }
-  return failedHandlers;
+  // rather than losing every other handler's users to the first throw.
+  // They run concurrently: the dispatcher caps each app's sends across all of
+  // them and runs the tasks of one user one at a time, in submission order.
+  const outcomes = await Promise.all(
+    handlers.map(async (handler) => {
+      try {
+        await handler.run();
+        return true;
+      } catch (error) {
+        await logErrorForApps(
+          targetApps,
+          `Error notifying ${handler.name} follows`,
+          error
+        );
+        return false;
+      }
+    })
+  );
+  // Reported in handler order, whatever order they finished in.
+  return handlers
+    .filter((_, idx) => !outcomes[idx])
+    .map((handler) => handler.name);
 }

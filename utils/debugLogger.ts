@@ -10,6 +10,9 @@ import {
 
 type LogLevel = "warning" | "error";
 
+// Bounds each post, so an unreachable Telegram cannot pile up pending alerts.
+const DEBUG_POST_TIMEOUT_MS = 5000;
+
 const DEBUG_CHAT_ID = process.env.DEBUG_CHAT_ID;
 const TELEGRAM_DEBUG_BOT_TOKEN = process.env.TELEGRAM_DEBUG_BOT_TOKEN;
 
@@ -202,14 +205,17 @@ export const sendTelegramDebugMessage = async (text: string): Promise<void> => {
   try {
     const mArr = splitText(text, TELEGRAM_MESSAGE_CHAR_LIMIT);
 
-    for (const m of mArr) {
-      await axios.post(endpoint, {
-        chat_id: DEBUG_CHAT_ID,
-        text: m
-      });
+    for (let i = 0; i < mArr.length; i++) {
       // prevent hitting the Telegram API rate limit
-      await new Promise((resolve) =>
-        setTimeout(resolve, TELEGRAM_COOL_DOWN_DELAY_SECONDS * 1000)
+      if (i > 0) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, TELEGRAM_COOL_DOWN_DELAY_SECONDS * 1000)
+        );
+      }
+      await axios.post(
+        endpoint,
+        { chat_id: DEBUG_CHAT_ID, text: mArr[i] },
+        { timeout: DEBUG_POST_TIMEOUT_MS }
       );
     }
   } catch (sendError) {
@@ -222,6 +228,28 @@ export const sendTelegramDebugMessage = async (text: string): Promise<void> => {
     } else {
       console.error("Failed to send debug log to Telegram:", sendError);
     }
+  }
+};
+
+// Debug posts started by the log functions below, which do not wait for them.
+const pendingDebugPosts = new Set<Promise<void>>();
+
+/**
+ * Starts the Telegram debug post without waiting for it: an alert must not
+ * delay the user-facing path that raised it. The post never rejects.
+ */
+const postDebugMessage = (text: string): void => {
+  const post = sendTelegramDebugMessage(text).catch((error: unknown) => {
+    _consoleError("Failed to send debug log to Telegram:", error);
+  });
+  pendingDebugPosts.add(post);
+  void post.finally(() => pendingDebugPosts.delete(post));
+};
+
+/** Resolves once every debug post started so far has settled. */
+export const flushDebugLogs = async (): Promise<void> => {
+  while (pendingDebugPosts.size > 0) {
+    await Promise.all(pendingDebugPosts);
   }
 };
 
@@ -267,27 +295,29 @@ const buildLogMessage = (
     .join("\n");
 };
 
-export const logWarning = async (
+// The log functions below log to the console before they return and start the
+// Telegram alert without waiting for it (see postDebugMessage). They keep a
+// promise return type so callers can await them on every path.
+
+export const logWarning = (
   messageApp: MessageApp,
   message: string,
   error?: unknown
 ): Promise<void> => {
   logToConsole("warning", message, error);
-  await sendTelegramDebugMessage(
-    buildLogMessage("warning", messageApp, message, error)
-  );
+  postDebugMessage(buildLogMessage("warning", messageApp, message, error));
+  return Promise.resolve();
 };
 
-export const logError = async (
+export const logError = (
   messageApp: MessageApp,
   message: string,
   error?: unknown
 ): Promise<void> => {
   logToConsole("error", message, error);
   umami.log({ event: "/console-log", messageApp });
-  await sendTelegramDebugMessage(
-    buildLogMessage("error", messageApp, message, error)
-  );
+  postDebugMessage(buildLogMessage("error", messageApp, message, error));
+  return Promise.resolve();
 };
 
 /**
@@ -295,45 +325,41 @@ export const logError = async (
  * alert naming every affected app, for a condition that is worth watching but
  * did not cost anyone a notification.
  */
-export const logWarningForApps = async (
+export const logWarningForApps = (
   messageApps: MessageApp[],
   message: string,
   error?: unknown
 ): Promise<void> => {
-  if (messageApps.length === 0) return;
-  if (messageApps.length === 1) {
-    await logWarning(messageApps[0], message, error);
-    return;
-  }
+  if (messageApps.length === 0) return Promise.resolve();
+  if (messageApps.length === 1)
+    return logWarning(messageApps[0], message, error);
   logToConsole("warning", message, error);
-  await sendTelegramDebugMessage(
+  postDebugMessage(
     buildLogMessage("warning", messageApps.join(", "), message, error)
   );
+  return Promise.resolve();
 };
 
 /**
  * Reports a single failure that affects several apps at once (a shared
  * dependency being down, for instance). Emits one Telegram alert naming every
- * affected app instead of one alert per app: `sendTelegramDebugMessage` sleeps
- * {@link TELEGRAM_COOL_DOWN_DELAY_SECONDS} between sends, so fanning a shared
- * failure out per app both spams the channel and stalls the caller.
+ * affected app instead of one alert per app, so a shared failure does not spam
+ * the debug channel once per app.
  * Umami still records one event per app so per-app error rates stay comparable.
  */
-export const logErrorForApps = async (
+export const logErrorForApps = (
   messageApps: MessageApp[],
   message: string,
   error?: unknown
 ): Promise<void> => {
-  if (messageApps.length === 0) return;
-  if (messageApps.length === 1) {
-    await logError(messageApps[0], message, error);
-    return;
-  }
+  if (messageApps.length === 0) return Promise.resolve();
+  if (messageApps.length === 1) return logError(messageApps[0], message, error);
   logToConsole("error", message, error);
   for (const messageApp of messageApps) {
     umami.log({ event: "/console-log", messageApp });
   }
-  await sendTelegramDebugMessage(
+  postDebugMessage(
     buildLogMessage("error", messageApps.join(", "), message, error)
   );
+  return Promise.resolve();
 };

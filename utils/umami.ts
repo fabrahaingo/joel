@@ -53,8 +53,12 @@ const httpsAgent = new https.Agent({
   maxSockets: 10
 });
 
+// Bounds each attempt, so a hung Umami cannot hold a caller or a limiter slot.
+const UMAMI_REQUEST_TIMEOUT_MS = 5000;
+
 const axiosClient = axios.create({
-  httpsAgent
+  httpsAgent,
+  timeout: UMAMI_REQUEST_TIMEOUT_MS
 });
 
 // Shared limiter to cap concurrent send attempts across all log calls.
@@ -118,11 +122,29 @@ const logInternal = async (args: UmamiLogArgs): Promise<boolean> => {
   });
 };
 
+// Deliveries started by `log`, so a process can wait for them before exiting.
+const detachedDeliveries = new Set<Promise<unknown>>();
+
 export const log = (args: UmamiLogArgs): void => {
   // Schedule the whole logging routine to keep callers non-blocking.
-  setImmediate(() => {
-    void logInternal(args);
+  const delivery = new Promise<void>((resolve) => {
+    setImmediate(() => {
+      void logInternal(args)
+        .catch((error: unknown) => {
+          console.error(`Umami event "${args.event}" not sent:`, error);
+        })
+        .finally(resolve);
+    });
   });
+  detachedDeliveries.add(delivery);
+  void delivery.finally(() => detachedDeliveries.delete(delivery));
+};
+
+/** Resolves once every event passed to {@link log} so far has settled. */
+export const flush = async (): Promise<void> => {
+  while (detachedDeliveries.size > 0) {
+    await Promise.all(detachedDeliveries);
+  }
 };
 
 export const logAsync: UmamiLogger = async (
@@ -140,6 +162,7 @@ export const logAsyncVerified = async (args: UmamiLogArgs): Promise<boolean> =>
 
 export default {
   log,
+  flush,
   logAsync,
   logAsyncVerified
 };

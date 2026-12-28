@@ -15,13 +15,21 @@ import {
 import { MatrixClient, MatrixError } from "matrix-bot-sdk";
 import { Keyboard, KEYBOARD_KEYS, KeyboardKey } from "./Keyboard.ts";
 import { logError } from "../utils/debugLogger.ts";
+import {
+  chatThrottleKey,
+  markSent,
+  waitForChatSlot
+} from "../utils/chatThrottle.ts";
 
 export const MATRIX_MESSAGE_CHAR_LIMIT = 5000;
+// Minimum spacing between two messages to the same user.
 const MATRIX_COOL_DOWN_DELAY_MS = 1000;
 const DIRECT_ROOM_CACHE_TTL_MS = 5 * 60 * 1000;
 const JOINED_ROOMS_CACHE_TTL_MS = 60 * 1000;
 
-export const MATRIX_API_SENDING_CONCURRENCY = 1;
+// Notification sends in flight at once. Spacing per user comes from the chat
+// throttle; M_LIMIT_EXCEEDED retries honour the homeserver's retry_after_ms.
+export const MATRIX_API_SENDING_CONCURRENCY = 3;
 
 const MAX_MESSAGE_RETRY = 5;
 
@@ -236,8 +244,11 @@ export async function sendMatrixMessage(
       );
       return false;
     }
+    const throttleKey = chatThrottleKey(client.messageApp, userInfo.chatId);
     let promptId = "";
     for (; i < mArr.length; i++) {
+      // avoid spamming the homeserver
+      await waitForChatSlot(throttleKey, MATRIX_COOL_DOWN_DELAY_MS);
       promptId = await client.matrix.sendMessage(userInfo.roomId, {
         msgtype: "m.text",
         body: markdown2plainText(mArr[i]),
@@ -245,16 +256,12 @@ export async function sendMatrixMessage(
         formatted_body: markdown2html(mArr[i])
       });
 
-      await umamiLogger({
+      markSent(throttleKey, MATRIX_COOL_DOWN_DELAY_MS);
+      umami.log({
         event: "/message-sent",
         messageApp: client.messageApp,
         hasAccount: options.hasAccount
       });
-
-      // short pause to avoid spamming the homeserver
-      await new Promise((resolve) =>
-        setTimeout(resolve, MATRIX_COOL_DOWN_DELAY_MS)
-      );
     }
     if (options.separateMenuMessage)
       await sendPollMenu(
@@ -264,7 +271,8 @@ export async function sendMatrixMessage(
           title: KEYBOARD_KEYS.MAIN_MENU.key.text,
           options: fullMenuKeyboard.map((k) => ({ text: k.text }))
         },
-        options.hasAccount
+        options.hasAccount,
+        userInfo.chatId
       );
     else if (keyboard != null) {
       const res = await sendMatrixReactions(
@@ -309,7 +317,9 @@ export async function sendPollMenu(
   client: ExtendedMatrixClient,
   roomId: string,
   pollMenu: PollMenu,
-  hasAccount?: boolean
+  hasAccount?: boolean,
+  // Spaces the poll from the previous message to this user when given.
+  chatId?: string
 ): Promise<boolean> {
   //const body = fallbackBody(pollMenu.title, pollMenu.options);
 
@@ -328,11 +338,16 @@ export async function sendPollMenu(
     }
   };
 
+  const throttleKey =
+    chatId != null ? chatThrottleKey(client.messageApp, chatId) : undefined;
+  if (throttleKey != null)
+    await waitForChatSlot(throttleKey, MATRIX_COOL_DOWN_DELAY_MS);
   await client.matrix.sendEvent(
     roomId,
     "org.matrix.msc3381.poll.start",
     content
   );
+  if (throttleKey != null) markSent(throttleKey, MATRIX_COOL_DOWN_DELAY_MS);
   umami.log({
     event: "/message-sent",
     messageApp: client.messageApp,
