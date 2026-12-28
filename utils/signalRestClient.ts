@@ -31,7 +31,8 @@ export interface SignalPollVote {
 
 // Parse a signal-cli-rest-api receive frame into the envelope shape the bot
 // consumes. Returns null for anything that is not an actionable text message
-// (receipts, typing, sync, poll votes, malformed frames).
+// (receipts, typing, sync, poll votes, malformed frames, or a sender without
+// a phone number: the bot keys users by number).
 export function parseSignalFrame(data: unknown): SignalEnvelopeMessage | null {
   if (typeof data !== "string") return null;
   let parsed: unknown;
@@ -42,6 +43,8 @@ export function parseSignalFrame(data: unknown): SignalEnvelopeMessage | null {
   }
   const env = (parsed as Partial<SignalEnvelopeMessage> | null)?.envelope;
   if (env?.dataMessage?.message == null) return null;
+  if (typeof env.sourceNumber !== "string" || env.sourceNumber.length === 0)
+    return null;
   return parsed as SignalEnvelopeMessage;
 }
 
