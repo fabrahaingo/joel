@@ -386,10 +386,12 @@ async function runKind(
 
   // Lookups start in `due` order. The first one refused, because JORFSearch is
   // down (each remaining lookup would fail for nothing) or the duration budget
-  // is spent, stops every later one; lookups already in flight finish.
+  // is spent, stops every later one; lookups already in flight finish. A
+  // lookup that throws stops the later ones too, then fails the check once
+  // the in-flight ones have settled.
   let stopped = false;
   const limit = pLimit(LOOKUP_CONCURRENCY);
-  const results = await Promise.all(
+  const settled = await Promise.allSettled(
     due.map((ref) =>
       limit(async () => {
         if (stopped) return null;
@@ -402,18 +404,30 @@ async function runKind(
           summary.outOfTime = true;
           return null;
         }
-        const result = await checkEntity(
-          kind,
-          ref,
-          app,
-          new Date(),
-          dailySourceIds,
-          preloaded
-        );
-        if (result?.records.length === 0) await result.commit();
-        return result;
+        try {
+          const result = await checkEntity(
+            kind,
+            ref,
+            app,
+            new Date(),
+            dailySourceIds,
+            preloaded
+          );
+          if (result?.records.length === 0) await result.commit();
+          return result;
+        } catch (error) {
+          stopped = true;
+          throw error;
+        }
       })
     )
+  );
+  const failure = settled.find(
+    (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected"
+  );
+  if (failure != null) throw failure.reason;
+  const results = settled.map((outcome) =>
+    outcome.status === "fulfilled" ? outcome.value : null
   );
 
   const found: JORFSearchItem[] = [];

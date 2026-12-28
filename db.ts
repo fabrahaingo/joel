@@ -14,7 +14,7 @@ export const mongodbConnect = async () => {
   await mongoose.connect(process.env.MONGODB_URI, {
     // Sized for a notification run (up to 80 concurrent WhatsApp sends doing a
     // few writes each) without starving interactive queries.
-    maxPoolSize: 40,
+    maxPoolSize: 20,
     serverSelectionTimeoutMS: 30000,
     socketTimeoutMS: 45000,
     family: 4

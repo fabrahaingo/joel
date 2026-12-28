@@ -10,8 +10,14 @@ import { MessageApp } from "../types.ts";
  * The next message to the same chat then waits for the remainder of the spacing.
  *
  * Waiters of one chat are served in call order. A waiter reserves the chat for
- * `reserveMs` when it gets its turn, so a concurrent sender to the same chat
- * cannot slip in before `markSent` records the delivery.
+ * `reserveMs` when it gets its turn; a concurrent sender to the same chat goes
+ * ahead once that reservation lapses, even if the first send has not called
+ * `markSent` yet (a slow request, or a rate-limit backoff longer than the
+ * reservation).
+ *
+ * Every send of an app also takes a start time from that app's pacer, which
+ * spaces send starts by {@link APP_SEND_INTERVAL_MS}: the bound on the whole
+ * bot's rate, whatever the number of sends in flight.
  */
 interface ChatSlot {
   nextAllowedAt: number;
@@ -21,6 +27,35 @@ interface ChatSlot {
 }
 
 const slots = new Map<string, ChatSlot>();
+
+/**
+ * Minimum gap between two send starts of one app, across all chats.
+ * Telegram: 30 messages/s per bot for bulk sends. WhatsApp Cloud API: 80
+ * messages/s per phone number by default. Matrix and Tchap: one message/s per
+ * bot account, the rate the homeservers have been accepting from the bot.
+ * Signal sends one message at a time (see SIGNAL_API_SENDING_CONCURRENCY).
+ */
+export const APP_SEND_INTERVAL_MS: Partial<Record<MessageApp, number>> = {
+  Telegram: 34,
+  WhatsApp: 13,
+  Matrix: 1000,
+  Tchap: 1000,
+  Signal: 0
+};
+
+// Earliest start of the next send, per app.
+const appNextStart = new Map<string, number>();
+
+async function waitForAppPace(messageApp: string): Promise<void> {
+  const intervalMs = APP_SEND_INTERVAL_MS[messageApp as MessageApp] ?? 0;
+  if (intervalMs <= 0) return;
+  const now = Date.now();
+  const start = Math.max(now, appNextStart.get(messageApp) ?? 0);
+  appNextStart.set(messageApp, start + intervalMs);
+  if (start > now) {
+    await new Promise((resolve) => setTimeout(resolve, start - now));
+  }
+}
 
 // Expired entries are dropped at most this often, so the map only holds chats
 // messaged within the longest spacing plus this interval.
@@ -52,8 +87,9 @@ function getSlot(key: string): ChatSlot {
 }
 
 /**
- * Resolves once the chat may receive its next message, then reserves it for
- * `reserveMs`. Resolves at once when the chat was not messaged recently.
+ * Resolves once the chat may receive its next message and the app's pacer
+ * allows a send, then reserves the chat for `reserveMs`. Resolves at once when
+ * the chat was not messaged recently and the app is not sending at its cap.
  */
 export async function waitForChatSlot(
   key: string,
@@ -72,6 +108,7 @@ export async function waitForChatSlot(
     if (delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
+    await waitForAppPace(key.slice(0, key.indexOf(":")));
     slot.nextAllowedAt = Math.max(slot.nextAllowedAt, Date.now() + reserveMs);
   } finally {
     slot.waiters--;
@@ -98,5 +135,6 @@ export function chatThrottleSize(): number {
 /** Forgets every schedule. For tests. */
 export function resetChatThrottle(): void {
   slots.clear();
+  appNextStart.clear();
   lastPruneAt = 0;
 }

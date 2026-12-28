@@ -209,7 +209,7 @@ describe("people matching", () => {
 });
 
 describe("organisation and function tag grouping", () => {
-  it("groups organisation records per follow as before", async () => {
+  it("groups organisation records per follow like the reference implementation", async () => {
     const rand = rng(11);
     await Organisation.create(ORGS.map((id) => ({ nom: id, wikidataId: id })));
     for (let i = 0; i < 10; i++) {
@@ -252,7 +252,7 @@ describe("organisation and function tag grouping", () => {
     expect(sourceIds(capturedTasks())).toEqual(sourceIds(expected));
   });
 
-  it("groups function tag records per follow as before", async () => {
+  it("groups function tag records per follow like the reference implementation", async () => {
     const rand = rng(13);
     for (let i = 0; i < 10; i++) {
       await User.create({

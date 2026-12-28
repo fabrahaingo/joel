@@ -2,6 +2,7 @@ import { ISession, JORFReference } from "../types.ts";
 import { logError } from "../utils/debugLogger.ts";
 import { timeDaysBetweenDates } from "../utils/date.utils.ts";
 import { notifyAllFollows } from "../notifications/runNotificationProcess.ts";
+import { withOwnDispatchLimits } from "../notifications/notificationDispatch.ts";
 import { notifyPeopleUpdates } from "../notifications/peopleNotifications.ts";
 import { notifyOrganisationsUpdates } from "../notifications/organisationNotifications.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
@@ -158,16 +159,20 @@ export const triggerPendingNotifications = async (
 
     const candidateJORFSearchItems = itemsOf(source_id_items);
 
-    const failedHandlers = await notifyAllFollows(
-      candidateJORFSearchItems,
-      candidateJORFPublications,
-      [session.messageApp],
-      session.extractMessageAppsOptions(),
-      // Immediate re-engagement trigger: window clock is now. (forceWHMessages
-      // below skips the window check anyway, but the param is required.)
-      new Date(),
-      [session.user._id],
-      true
+    const userId = session.user._id;
+    // The user is waiting: their sends must not queue behind a scheduled run.
+    const failedHandlers = await withOwnDispatchLimits(() =>
+      notifyAllFollows(
+        candidateJORFSearchItems,
+        candidateJORFPublications,
+        [session.messageApp],
+        session.extractMessageAppsOptions(),
+        // Immediate re-engagement trigger: window clock is now. (forceWHMessages
+        // below skips the window check anyway, but the param is required.)
+        new Date(),
+        [userId],
+        true
+      )
     );
 
     const retroactiveDeliveries = [
@@ -186,15 +191,17 @@ export const triggerPendingNotifications = async (
       if (batch.refs.size === 0) continue;
       const now = new Date();
       try {
-        await notify(
-          itemsOf(batch.refs),
-          [session.messageApp],
-          session.extractMessageAppsOptions(),
-          now,
-          [session.user._id],
-          true,
-          now,
-          { keys: batch.keys }
+        await withOwnDispatchLimits(() =>
+          notify(
+            itemsOf(batch.refs),
+            [session.messageApp],
+            session.extractMessageAppsOptions(),
+            now,
+            [userId],
+            true,
+            now,
+            { keys: batch.keys }
+          )
         );
       } catch (error) {
         failedHandlers.push(name);

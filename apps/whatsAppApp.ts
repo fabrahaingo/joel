@@ -1,6 +1,7 @@
 import "dotenv/config";
 
 import express from "express";
+import type { Server } from "node:http";
 
 import { WhatsAppAPI } from "whatsapp-api-js/middleware/express";
 import { PostData, ServerContacts, ServerMessage } from "whatsapp-api-js/types";
@@ -34,6 +35,9 @@ import { isBlankEnv } from "../utils/env.utils.ts";
 import { createChatQueue } from "../utils/chatQueue.ts";
 
 const MAX_AGE_SEC = 5 * 60;
+// Time given to queued commands, background events and the database
+// disconnect before the process is forced to exit.
+const SHUTDOWN_DEADLINE_MS = 60_000;
 const DUPLICATE_MESSAGE_TTL_MS = MAX_AGE_SEC * 1000;
 
 const rememberInboundMessage = createTtlDedup(DUPLICATE_MESSAGE_TTL_MS);
@@ -83,6 +87,7 @@ interface ExtendedRequest extends express.Request {
 await (async function () {
   // Register stopper
   let shuttingDown = false;
+  let server: Server | undefined;
   // Inbound commands run outside the webhook request, so Meta gets its 200 as
   // soon as the payload signature is verified.
   const commandQueue = createChatQueue((error) =>
@@ -95,7 +100,17 @@ await (async function () {
 
       console.log(`WhatsApp: Received ${signal}, shutting down...`);
 
+      // Safety net: if a command or something else keeps the process alive,
+      // force exit.
+      setTimeout(
+        () => process.exit(process.exitCode ?? 1),
+        SHUTDOWN_DEADLINE_MS
+      ).unref();
+
       try {
+        // Stop accepting webhooks: Meta redelivers what gets no answer, and a
+        // command acknowledged now could not finish before the disconnect.
+        server?.close();
         // Let queued commands finish their writes.
         await commandQueue.idle();
         await Promise.all([umami.flush(), flushDebugLogs()]);
@@ -109,9 +124,6 @@ await (async function () {
         await logError("WhatsApp", `Error during ${signal} shutdown`, error);
         process.exitCode = 1;
       }
-
-      // Safety net: if something keeps the event loop alive, force exit.
-      setTimeout(() => process.exit(process.exitCode ?? 1), 10_000).unref();
     };
 
     for (const sig of ["SIGINT", "SIGTERM"] as const) {
@@ -344,14 +356,18 @@ await (async function () {
     // command runs; a handler fault is logged by the queue and never turns the
     // reply into a 500 that Meta would redeliver on a schedule.
     whatsAppAPI.on.message = (args) => {
+      // The age limit applies to the message as it arrives, not after it
+      // waited behind the chat's earlier commands.
+      const receivedAtSeconds = Math.floor(Date.now() / 1000);
       commandQueue.run(chatIdFromContact(args.contact), () =>
-        handleInboundMessage(whatsAppAPI, args)
+        handleInboundMessage(whatsAppAPI, args, receivedAtSeconds)
       );
     };
 
     const handleInboundMessage = async (
       api: WhatsAppAPI,
-      { phoneID, contact, message }: OnMessageArgs
+      { phoneID, contact, message }: OnMessageArgs,
+      receivedAtSeconds: number
     ): Promise<void> => {
       const from = chatIdFromContact(contact);
       // Filter out events from the bot itself
@@ -386,8 +402,7 @@ await (async function () {
         );
         return;
       }
-      const nowSeconds = Math.floor(Date.now() / 1000);
-      if (nowSeconds - messageTimeStampSeconds > MAX_AGE_SEC) {
+      if (receivedAtSeconds - messageTimeStampSeconds > MAX_AGE_SEC) {
         await umami.logAsync({
           event: "/message-received-echo-refused",
           messageApp: "WhatsApp"
@@ -445,7 +460,7 @@ await (async function () {
       }
     };
 
-    app.listen(WHATSAPP_APP_PORT, function () {
+    server = app.listen(WHATSAPP_APP_PORT, function () {
       //console.log(`Example WhatsApp listening at ${String(WHATSAPP_APP_PORT)}`);
     });
 

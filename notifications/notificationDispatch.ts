@@ -4,6 +4,7 @@ import { WHATSAPP_API_SENDING_CONCURRENCY } from "../entities/WhatsAppSession.ts
 import { SIGNAL_API_SENDING_CONCURRENCY } from "../entities/SignalSession.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import { Types } from "mongoose";
+import { AsyncLocalStorage } from "node:async_hooks";
 import pLimit, { LimitFunction } from "p-limit";
 import { MATRIX_API_SENDING_CONCURRENCY } from "../entities/MatrixSession.ts";
 import { ExtendedMiniUserInfo } from "../entities/Session.ts";
@@ -57,11 +58,25 @@ const concurrencyLimitByMessageApp = new Map<MessageApp, number>([
 // same time (the notification handlers) share each app's concurrency cap.
 const appLimiters = new Map<MessageApp, LimitFunction>();
 
+// Set while a dispatch runs for a user waiting in a chat: its tasks get their
+// own limiters instead of queueing behind a scheduled run's tasks (p-limit is
+// FIFO). The bot-wide send rate is still bounded by the chat throttle's pacer.
+const ownLimiters = new AsyncLocalStorage<Map<MessageApp, LimitFunction>>();
+
+/**
+ * Runs `fn` with notification dispatches that do not share the process-wide
+ * per-app limiters, for a dispatch a user is waiting on.
+ */
+export function withOwnDispatchLimits<T>(fn: () => Promise<T>): Promise<T> {
+  return ownLimiters.run(new Map(), fn);
+}
+
 function appLimiter(messageApp: MessageApp): LimitFunction {
-  let limiter = appLimiters.get(messageApp);
+  const limiters = ownLimiters.getStore() ?? appLimiters;
+  let limiter = limiters.get(messageApp);
   if (limiter == null) {
     limiter = pLimit(concurrencyLimitByMessageApp.get(messageApp) ?? 1);
-    appLimiters.set(messageApp, limiter);
+    limiters.set(messageApp, limiter);
   }
   return limiter;
 }

@@ -224,7 +224,7 @@ describe("people lookup cache", () => {
 });
 
 describe("interactive retry budget", () => {
-  it("gives an interactive lookup two short attempts", async () => {
+  it("gives an interactive lookup two attempts", async () => {
     getSpy.mockRejectedValue(networkError());
     const session = { sendTypingAction: vi.fn() };
 

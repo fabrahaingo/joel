@@ -2,6 +2,7 @@ import axios, { AxiosError, isAxiosError } from "axios";
 import { MessageApp } from "../types.ts";
 import * as https from "node:https";
 import pLimit from "p-limit";
+import { settleWithin } from "./settleWithin.ts";
 
 export interface UmamiNotificationData {
   message_nb: number;
@@ -122,6 +123,8 @@ const logInternal = async (args: UmamiLogArgs): Promise<boolean> => {
   });
 };
 
+const FLUSH_TIMEOUT_MS = 5_000;
+
 // Deliveries started by `log`, so a process can wait for them before exiting.
 const detachedDeliveries = new Set<Promise<unknown>>();
 
@@ -140,11 +143,13 @@ export const log = (args: UmamiLogArgs): void => {
   void delivery.finally(() => detachedDeliveries.delete(delivery));
 };
 
-/** Resolves once every event passed to {@link log} so far has settled. */
-export const flush = async (): Promise<void> => {
-  while (detachedDeliveries.size > 0) {
-    await Promise.all(detachedDeliveries);
-  }
+/**
+ * Resolves once every event passed to {@link log} has settled, or after
+ * `timeoutMs`, whichever comes first: events keep arriving while a run is
+ * still sending, and Umami may be down.
+ */
+export const flush = async (timeoutMs = FLUSH_TIMEOUT_MS): Promise<void> => {
+  await settleWithin(detachedDeliveries, timeoutMs);
 };
 
 export const logAsync: UmamiLogger = async (

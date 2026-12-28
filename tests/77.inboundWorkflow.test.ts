@@ -164,34 +164,3 @@ describe("handleIncomingMessage", () => {
     expect(session.loadUser).toHaveBeenCalledTimes(1);
   });
 });
-
-describe("updateInteractionMetrics", () => {
-  it("skips the write when nothing changed", async () => {
-    const user = await makeUser("um-1", {
-      status: "active",
-      waitingReengagement: false
-    });
-    await user.updateInteractionMetrics();
-
-    const updateSpy = vi.spyOn(User, "updateOne");
-    await user.updateInteractionMetrics();
-    expect(updateSpy).not.toHaveBeenCalled();
-  });
-
-  it("writes the fields that changed", async () => {
-    const user = await makeUser("um-2", {
-      status: "active",
-      waitingReengagement: false
-    });
-    await user.updateInteractionMetrics();
-    user.status = "blocked";
-    user.waitingReengagement = true;
-
-    const updateSpy = vi.spyOn(User, "updateOne");
-    await user.updateInteractionMetrics();
-    expect(updateSpy).toHaveBeenCalledTimes(1);
-    expect(updateSpy.mock.calls[0][1]).toEqual({
-      $set: { status: "active", waitingReengagement: false }
-    });
-  });
-});

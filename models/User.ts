@@ -240,14 +240,9 @@ UserSchema.method(
     const currentDay = new Date();
     currentDay.setHours(4, 0, 0, 0);
 
-    // Only fields that differ from the loaded document are written, so a
-    // repeat interaction on the same day costs no write.
-    const $set: Partial<IUser> = {};
-
-    if (this.waitingReengagement) {
-      this.waitingReengagement = false;
-      $set.waitingReengagement = false;
-    }
+    const $set: Partial<IUser> = {
+      waitingReengagement: false
+    };
 
     if (this.status === "blocked") {
       umami.log({
@@ -258,6 +253,7 @@ UserSchema.method(
       this.status = "active";
       $set.status = "active";
     }
+    this.waitingReengagement = false;
 
     // Daily active users
     if (this.lastInteractionDay.toDateString() !== currentDay.toDateString()) {
@@ -302,7 +298,6 @@ UserSchema.method(
       });
     }
 
-    if (Object.keys($set).length === 0) return;
     await User.updateOne({ _id: this._id }, { $set });
   }
 );
@@ -688,7 +683,7 @@ export interface UserFollowsToRemove {
 /**
  * Removes several follows of `user` in one update, matching each kind the way
  * the single-item `removeFollowed*` methods do (names and alert strings
- * case-insensitively), and mirrors the removal on the in-memory document.
+ * case-insensitively), and updates the in-memory document from the result.
  */
 export async function removeUserFollows(
   user: IUser,
@@ -715,28 +710,28 @@ export async function removeUserFollows(
     $pull.followedFunctions = { functionTag: { $in: functionTags } };
   if (Object.keys($pull).length === 0) return;
 
-  await User.updateOne({ _id: user._id }, { $pull });
-
-  const peopleIdSet = new Set(peopleIds.map((id) => id.toString()));
-  const nameSet = new Set(names.map((n) => n.toUpperCase()));
-  const alertSet = new Set(alertStrings.map((a) => a.toLowerCase()));
-  const wikidataIdSet = new Set<string>(wikidataIds);
-  const functionTagSet = new Set<string>(functionTags);
-  user.followedPeople = user.followedPeople.filter(
-    (elem) => !peopleIdSet.has(elem.peopleId.toString())
-  );
-  user.followedNames = user.followedNames.filter(
-    (elem) => !nameSet.has(cleanPeopleName(elem).toUpperCase())
-  );
-  user.followedMeta = user.followedMeta.filter(
-    (elem) => !alertSet.has(elem.alertString.trim().toLowerCase())
-  );
-  user.followedOrganisations = user.followedOrganisations.filter(
-    (elem) => !wikidataIdSet.has(elem.wikidataId)
-  );
-  user.followedFunctions = user.followedFunctions.filter(
-    (elem) => !functionTagSet.has(elem.functionTag)
-  );
+  // The in-memory lists take the stored result, so they hold exactly what the
+  // $pull left (a legacy follow it did not match stays in both).
+  const stored = await User.findOneAndUpdate(
+    { _id: user._id },
+    { $pull },
+    {
+      returnDocument: "after",
+      projection: {
+        followedPeople: 1,
+        followedNames: 1,
+        followedMeta: 1,
+        followedOrganisations: 1,
+        followedFunctions: 1
+      }
+    }
+  ).lean();
+  if (stored == null) return;
+  user.followedPeople = stored.followedPeople;
+  user.followedNames = stored.followedNames;
+  user.followedMeta = stored.followedMeta;
+  user.followedOrganisations = stored.followedOrganisations;
+  user.followedFunctions = stored.followedFunctions;
 }
 
 UserSchema.static(

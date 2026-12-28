@@ -35,8 +35,7 @@ import {
   sendWhatsAppMessage,
   extractWhatsAppSession,
   WhatsAppSession,
-  TEMPLATE_MESSAGE_COST_EUROS,
-  COST_HISTORY_MAX_ENTRIES
+  TEMPLATE_MESSAGE_COST_EUROS
 } from "../entities/WhatsAppSession.ts";
 import { type ExtendedMiniUserInfo } from "../entities/Session.ts";
 import User from "../models/User.ts";
@@ -199,9 +198,7 @@ describe("sendWhatsAppTemplate", () => {
     expect(vi.mocked(User.updateOne)).toHaveBeenCalledWith(
       { messageApp: "WhatsApp", chatId: "tpl-1" },
       expect.objectContaining({
-        $push: {
-          costHistory: { $each: [costMatch], $slice: -COST_HISTORY_MAX_ENTRIES }
-        },
+        $push: { costHistory: costMatch },
         $inc: { reengagementReminderCount: 1 }
       })
     );

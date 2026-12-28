@@ -79,9 +79,8 @@ export interface JORFSearchRequestOptions {
   /** Called before each retry, e.g. to keep a typing indicator alive. */
   onRetry?: () => void;
   /**
-   * A user is waiting on the answer: use the short interactive budget
-   * ({@link INTERACTIVE_RETRY_MAX}, {@link INTERACTIVE_REQUEST_TIMEOUT_MS})
-   * instead of the full one.
+   * A user is waiting on the answer: use the interactive budget, with fewer
+   * retries ({@link INTERACTIVE_RETRY_MAX}, {@link INTERACTIVE_REQUEST_TIMEOUT_MS}).
    */
   interactive?: boolean;
   /**

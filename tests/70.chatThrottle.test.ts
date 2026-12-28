@@ -31,6 +31,7 @@ vi.mock("../models/User.ts", () => ({
 }));
 
 import {
+  APP_SEND_INTERVAL_MS,
   chatThrottleKey,
   chatThrottleSize,
   markSent,
@@ -151,10 +152,10 @@ describe("Telegram send schedule", () => {
     expect(sentAt).toEqual([T0, T0 + 1000]);
   });
 
-  it("does not delay a message to another chat", async () => {
+  it("spaces a message to another chat by the app pacing only", async () => {
     await settle(sendTelegramMessage("TOK", "104", "one", baseOpt));
     await settle(sendTelegramMessage("TOK", "105", "two", baseOpt));
-    expect(sentAt).toEqual([T0, T0]);
+    expect(sentAt).toEqual([T0, T0 + (APP_SEND_INTERVAL_MS.Telegram ?? 0)]);
   });
 });
 
@@ -219,7 +220,7 @@ describe("WhatsApp send schedule", () => {
     expect(sentAt[2]).toBe(T0 + 500 + 500 + 2 * 5500);
   });
 
-  it("does not delay another chat", async () => {
+  it("spaces another chat by the app pacing only", async () => {
     const { api } = fakeWhatsApp();
     await settle(
       sendWhatsAppMessage(api, waUser("wa-3"), "one", {
@@ -233,7 +234,7 @@ describe("WhatsApp send schedule", () => {
         forceNoKeyboard: true
       })
     );
-    expect(sentAt).toEqual([T0, T0]);
+    expect(sentAt).toEqual([T0, T0 + (APP_SEND_INTERVAL_MS.WhatsApp ?? 0)]);
   });
 
   it("spaces a template from the next message by 6 s without sleeping after it", async () => {

@@ -27,9 +27,10 @@ const MATRIX_COOL_DOWN_DELAY_MS = 1000;
 const DIRECT_ROOM_CACHE_TTL_MS = 5 * 60 * 1000;
 const JOINED_ROOMS_CACHE_TTL_MS = 60 * 1000;
 
-// Notification sends in flight at once. Spacing per user comes from the chat
-// throttle; M_LIMIT_EXCEEDED retries honour the homeserver's retry_after_ms.
-export const MATRIX_API_SENDING_CONCURRENCY = 3;
+// Notification sends in flight at once. Spacing per user and the bot-wide rate
+// come from the chat throttle; M_LIMIT_EXCEEDED retries honour the
+// homeserver's retry_after_ms.
+export const MATRIX_API_SENDING_CONCURRENCY = 1;
 
 const MAX_MESSAGE_RETRY = 5;
 

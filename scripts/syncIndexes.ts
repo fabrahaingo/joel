@@ -11,9 +11,10 @@
  * nothing.
  *
  * Dropping an index frees its cache and write cost but cannot be undone
- * without rebuilding it; review the dry run first. An index whose key or
- * options changed is dropped then rebuilt under the same name, and queries
- * fall back to other plans while it builds.
+ * without rebuilding it; review the dry run first. Missing indexes are built
+ * before obsolete ones are dropped. An index whose options changed while its
+ * name stayed the same cannot be built next to the old one: the run then fails
+ * before dropping anything, so give a changed index a new name.
  */
 
 import "dotenv/config";
@@ -55,6 +56,9 @@ async function syncIndexes(dryRun: boolean): Promise<void> {
     }
     if (dryRun) continue;
 
+    // Build the missing indexes first, so queries keep an index to use while
+    // the obsolete ones are dropped. syncIndexes alone drops first.
+    await model.createIndexes();
     const dropped = await model.syncIndexes();
     console.log(
       `${collection}: dropped ${String(dropped.length)} index(es)${dropped.length > 0 ? `: ${dropped.join(", ")}` : ""}`

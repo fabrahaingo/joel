@@ -3,6 +3,7 @@ import os from "node:os";
 import { MessageApp } from "../types.ts";
 import umami from "./umami.ts";
 import { splitText } from "./text.utils.ts";
+import { settleWithin } from "./settleWithin.ts";
 import {
   TELEGRAM_COOL_DOWN_DELAY_SECONDS,
   TELEGRAM_MESSAGE_CHAR_LIMIT
@@ -231,26 +232,63 @@ export const sendTelegramDebugMessage = async (text: string): Promise<void> => {
   }
 };
 
-// Debug posts started by the log functions below, which do not wait for them.
+const FLUSH_TIMEOUT_MS = 5_000;
+// Alerts waiting for their turn beyond this are only printed to the console:
+// an error storm must not build an unbounded backlog for one chat.
+const MAX_QUEUED_DEBUG_POSTS = 100;
+
+// Debug posts queued by the log functions below, which do not wait for them.
 const pendingDebugPosts = new Set<Promise<void>>();
+// Posts go out one at a time: a post queued behind others starts at least one
+// Telegram cooldown after the previous start, so a burst of alerts stays under
+// the debug chat's rate limit. A post queued on an idle logger starts at once.
+let debugPostTail: Promise<void> = Promise.resolve();
+let lastDebugPostStartedAt = 0;
+
+const startDebugPost = async (text: string): Promise<void> => {
+  lastDebugPostStartedAt = Date.now();
+  try {
+    await sendTelegramDebugMessage(text);
+  } catch (error) {
+    _consoleError("Failed to send debug log to Telegram:", error);
+  }
+};
 
 /**
- * Starts the Telegram debug post without waiting for it: an alert must not
+ * Queues the Telegram debug post without waiting for it: an alert must not
  * delay the user-facing path that raised it. The post never rejects.
  */
 const postDebugMessage = (text: string): void => {
-  const post = sendTelegramDebugMessage(text).catch((error: unknown) => {
-    _consoleError("Failed to send debug log to Telegram:", error);
-  });
+  if (pendingDebugPosts.size >= MAX_QUEUED_DEBUG_POSTS) {
+    _consoleError("Debug alert backlog full: alert not sent to Telegram.");
+    return;
+  }
+  const post =
+    pendingDebugPosts.size === 0
+      ? startDebugPost(text)
+      : debugPostTail.then(async () => {
+          const waitMs =
+            lastDebugPostStartedAt +
+            TELEGRAM_COOL_DOWN_DELAY_SECONDS * 1000 -
+            Date.now();
+          if (waitMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+          }
+          await startDebugPost(text);
+        });
+  debugPostTail = post;
   pendingDebugPosts.add(post);
   void post.finally(() => pendingDebugPosts.delete(post));
 };
 
-/** Resolves once every debug post started so far has settled. */
-export const flushDebugLogs = async (): Promise<void> => {
-  while (pendingDebugPosts.size > 0) {
-    await Promise.all(pendingDebugPosts);
-  }
+/**
+ * Resolves once every debug post has settled, or after `timeoutMs`, whichever
+ * comes first.
+ */
+export const flushDebugLogs = async (
+  timeoutMs = FLUSH_TIMEOUT_MS
+): Promise<void> => {
+  await settleWithin(pendingDebugPosts, timeoutMs);
 };
 
 const logToConsole = (

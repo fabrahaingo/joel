@@ -11,9 +11,9 @@ export const REQUEST_TIMEOUT_MS = 10_000;
 
 /**
  * Budget for a request a user is waiting on in a chat: 2 attempts of at most
- * 10 s with a 1 s pause, about 21 s in the worst case. The per-attempt timeout
- * stays at REQUEST_TIMEOUT_MS: JORFSearch can take several seconds to serve a
- * long history, and a timed-out lookup is reported to the outage tracker.
+ * 10 s with a 1 s pause, about 21 s in the worst case. Each attempt gets the
+ * full REQUEST_TIMEOUT_MS: JORFSearch can take several seconds to serve a long
+ * history, and a timed-out lookup is reported to the outage tracker.
  */
 export const INTERACTIVE_RETRY_MAX = 1;
 export const INTERACTIVE_REQUEST_TIMEOUT_MS = REQUEST_TIMEOUT_MS;

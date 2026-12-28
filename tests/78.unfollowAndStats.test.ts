@@ -93,10 +93,25 @@ describe("unfollow", () => {
     return { shared, own, org, user };
   }
 
+  it("keeps in memory a legacy follow the update did not remove", async () => {
+    const user = await makeUser("legacy-name", {
+      followedNames: ["Jérôme Dupont", "Anne Martin"]
+    });
+    const doc = await User.findById(user._id);
+    if (doc == null) throw new Error("user not stored");
+    // The stored legacy name keeps its accents; the removal matches the
+    // cleaned (accent-free) form only.
+    await removeUserFollows(doc, { names: ["Jérôme Dupont", "Anne Martin"] });
+
+    const stored = await User.findById(user._id).lean();
+    expect(stored?.followedNames).toEqual(["Jérôme Dupont"]);
+    expect(doc.followedNames).toEqual(stored?.followedNames);
+  });
+
   it("removes every selected follow in one update", async () => {
     const { shared, own, org, user } = await seed();
     const session = makeSession(await User.findById(user._id));
-    const updateSpy = vi.spyOn(User, "updateOne");
+    const updateSpy = vi.spyOn(User, "findOneAndUpdate");
 
     // 1 function, 2 org, 3 Bernard Luc, 4 Durand Paul, 5 Martin Anne,
     // 6 Budget, 7 nouméa

@@ -552,21 +552,23 @@ export const unfollowFromStr = async (
       session.log({ event: "/user-deletion-no-follow" });
     }
 
-    await session.sendMessage(text);
-
     // Orphan cleanup only matters to storage: it runs once the user has the
-    // answer, and its failure does not undo the unfollow.
+    // answer (or the reply failed), and its failure does not undo the unfollow.
     try {
-      await deleteEntitiesWithNoFollowers(
-        unfollowedPeopleId,
-        unfollowedOrganisations.map((org) => org.wikidataId)
-      );
-    } catch (error) {
-      await logError(
-        session.messageApp,
-        "Error deleting entities left without followers",
-        error
-      );
+      await session.sendMessage(text);
+    } finally {
+      try {
+        await deleteEntitiesWithNoFollowers(
+          unfollowedPeopleId,
+          unfollowedOrganisations.map((org) => org.wikidataId)
+        );
+      } catch (error) {
+        await logError(
+          session.messageApp,
+          "Error deleting entities left without followers",
+          error
+        );
+      }
     }
     return true;
   } catch (error) {

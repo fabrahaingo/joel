@@ -100,9 +100,6 @@ export const REENGAGEMENT_MAX_SENDS_PER_SWEEP = 500;
 
 export const TEMPLATE_MESSAGE_COST_EUROS = 0.0248;
 
-// costHistory keeps only the newest entries per user.
-export const COST_HISTORY_MAX_ENTRIES = 500;
-
 const WhatsAppMessageApp: MessageApp = "WhatsApp";
 
 const fullMenuKeyboard: ActionList = new ActionList(
@@ -594,12 +591,7 @@ export async function sendWhatsAppTemplate(
     await User.updateOne(
       { messageApp: "WhatsApp", chatId: userInfo.chatId },
       {
-        $push: {
-          costHistory: {
-            $each: [costOperation],
-            $slice: -COST_HISTORY_MAX_ENTRIES
-          }
-        },
+        $push: { costHistory: costOperation },
         $set: { lastReengagementSentAt: new Date() },
         $inc: { reengagementReminderCount: 1 }
       }
