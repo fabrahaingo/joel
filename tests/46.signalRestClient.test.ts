@@ -29,6 +29,15 @@ describe("parseSignalFrame", () => {
     expect(parseSignalFrame(123)).toBeNull();
     expect(parseSignalFrame("not json")).toBeNull();
   });
+
+  it("ignores a message whose sender has no phone number", () => {
+    for (const sourceNumber of [undefined, null, ""]) {
+      const frame = JSON.stringify({
+        envelope: { sourceNumber, dataMessage: { message: "hi" } }
+      });
+      expect(parseSignalFrame(frame)).toBeNull();
+    }
+  });
 });
 
 interface WsEvent {
