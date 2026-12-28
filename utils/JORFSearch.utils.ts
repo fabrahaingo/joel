@@ -27,6 +27,7 @@ import {
 } from "./httpRetry.utils.ts";
 import { fetchLegifranceMetaDay } from "./legifrance.utils.ts";
 import { jorfSearchHealth } from "./jorfSearchHealth.ts";
+import { stripMarkdown } from "./text.utils.ts";
 
 // Per Wikimedia policy, provide a descriptive agent with contact info.
 const USER_AGENT = "JOEL/1.0 (contact@joel-officiel.fr)";
@@ -642,15 +643,22 @@ export async function searchOrganisationWikidataId(
     messageApp
   });
 
-  const wikidataUrl = encodeURI(
-    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${org_name}&language=fr&origin=*&format=json&limit=50`
-  );
+  const wikidataUrl = `https://www.wikidata.org/w/api.php?${new URLSearchParams(
+    {
+      action: "wbsearchentities",
+      search: org_name,
+      language: "fr",
+      origin: "*",
+      format: "json",
+      limit: "50"
+    }
+  ).toString()}`;
 
   const wikidataIds_raw = await requestWithRetry({
     kind: "wikidata",
     messageApps: [messageApp],
     upstream: "Wikidata",
-    errorLabel: `Error in searchOrganisationWikidataId when fetching url ${wikidataUrl} with search term ${org_name}`,
+    errorLabel: "Error in searchOrganisationWikidataId when searching Wikidata",
     options,
     request: (timeout) =>
       jorfAxios
@@ -678,21 +686,23 @@ export async function searchOrganisationWikidataId(
   if (wikidataIds_raw === null) return { unavailable: "Wikidata" };
   if (wikidataIds_raw.length == 0) return []; // prevents unnecessary jorf event
 
-  const jorfUrl = encodeURI(
-    `https://jorfsearch.steinertriples.ch/wikidata/contains?ids[]=${wikidataIds_raw.map((o) => o.id).join("&ids[]=")}`
-  );
+  const jorfQuery = new URLSearchParams();
+  for (const { id } of wikidataIds_raw) jorfQuery.append("ids[]", id);
+  const jorfUrl = `https://jorfsearch.steinertriples.ch/wikidata/contains?${jorfQuery.toString()}`;
   const organisations = await requestWithRetry({
     kind: "wikidata",
     messageApps: [messageApp],
-    errorLabel: `Error in searchOrganisationWikidataId when fetching url ${jorfUrl} with search term ${org_name}`,
+    errorLabel: `Error in searchOrganisationWikidataId when fetching url ${jorfUrl}`,
     options,
     request: (timeout) =>
       jorfAxios
         .get<{ name: string; id: WikidataId }[] | null>(jorfUrl, { timeout })
         .then((res) => {
           const data = assertJsonPayload(res.data, "JORFSearch (wikidata)");
+          // Names come from Wikidata labels, which anyone can edit, and are
+          // shown inside formatted messages.
           return data.map((o) => ({
-            nom: o.name,
+            nom: stripMarkdown(o.name),
             wikidataId: o.id
           }));
         })
