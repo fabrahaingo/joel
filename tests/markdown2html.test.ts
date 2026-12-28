@@ -67,4 +67,20 @@ describe("markdown2html", () => {
     const output = markdown2html(input);
     expect(output).toBe("line1<br />line2");
   });
+
+  it("escapes HTML in the text, so only its own tags are emitted", () => {
+    expect(markdown2html('Ministère <b>"A&B"</b>')).toBe(
+      "Ministère &lt;b&gt;&quot;A&amp;B&quot;&lt;/b&gt;"
+    );
+  });
+
+  it("keeps a quote in a link URL inside the attribute", () => {
+    expect(markdown2html('[site](https://exemple.fr/"onmouseover="x)')).toBe(
+      '<a href="https://exemple.fr/&quot;onmouseover=&quot;x" rel="noopener noreferrer">site</a>'
+    );
+  });
+
+  it("renders a link to anything but http(s) as plain text", () => {
+    expect(markdown2html("[clic](javascript:alert(1))")).toBe("clic)");
+  });
 });

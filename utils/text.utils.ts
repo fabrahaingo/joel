@@ -655,35 +655,37 @@ export function markdown2WHMarkdown(input: string): string {
   return input.replace(/\[(.*?)]\((.*?)\)/g, "*$1*\n$2");
 }
 
-export function markdown2html(input: string): string {
-  // Minimal markdown → HTML: [text](url), **bold** / __bold__, *italic* / _italic_
-  /*
-    const escapeHtml = (s: string) =>
-      s.replace(
-        /[&<>"']/g,
-        (ch) =>
-          ({
-            "&": "&amp;",
-            "<": "&lt;",
-            ">": "&gt;",
-            '"': "&quot;",
-            "'": "&#39;"
-          })[ch]!
-      );
+const escapeHtml = (s: string): string =>
+  s.replace(
+    /[&<>"']/g,
+    (ch) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      })[ch] ?? ch
+  );
 
-    // Escape all HTML first so inserted tags are the only HTML.
-    let out = escapeHtml(input);
-     */
+export function markdown2html(input: string): string {
+  // Minimal markdown → HTML: [text](url), *bold*, _italic_. The text is
+  // escaped first, so the tags inserted below are the only HTML in the output.
+  const escaped = escapeHtml(input);
 
   // Extract links first and replace with null-byte-delimited placeholders so
   // that underscores inside URLs are not mistakenly treated as italic markers
   // when the bold/italic regexes run.
   const links: string[] = [];
-  let out = input.replace(
+  let out = escaped.replace(
     /\[([^\]]+)\]\(([^)\s]+)\)/g,
     (_m, text: string, url: string) => {
       const idx = links.length;
-      links.push(`<a href="${url}" rel="noopener noreferrer">${text}</a>`);
+      links.push(
+        /^https?:\/\//i.test(url)
+          ? `<a href="${url}" rel="noopener noreferrer">${text}</a>`
+          : text
+      );
       return `\x00${String(idx)}\x00`;
     }
   );
