@@ -251,7 +251,7 @@ async function handleSingleTextAlert(
     );
     await logError(
       session.messageApp,
-      `Erreur dans textAlert en cherchant l'expression "${trimmedAnswer}"`
+      "Erreur dans textAlert pendant la recherche de l'expression"
     );
   }
 

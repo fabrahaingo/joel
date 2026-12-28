@@ -263,9 +263,13 @@ await (async function () {
           );
           return;
         } else if (WHATSAPP_PHONE_ID !== incomingData.apiPhoneId) {
+          // The debug chat masks long numbers: the expected id is on the console.
+          console.error(
+            `WhatsApp: WHATSAPP_PHONE_ID should be ${incomingData.apiPhoneId}, it is currently ${WHATSAPP_PHONE_ID ? `"${WHATSAPP_PHONE_ID}"` : "not set"}.`
+          );
           await logError(
             "WhatsApp",
-            `WHATSAPP_PHONE_ID should be ${incomingData.apiPhoneId}, it is currently ${WHATSAPP_PHONE_ID ? `"${WHATSAPP_PHONE_ID}"` : "not set"}.`
+            "WHATSAPP_PHONE_ID does not match the phone id of incoming webhooks: the expected value is in the console log."
           );
         }
 

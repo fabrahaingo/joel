@@ -191,3 +191,35 @@ describe("alert burst", () => {
     }
   });
 });
+
+describe("user identifiers in debug alerts", () => {
+  it("masks phone numbers, Matrix ids and emails in the Telegram post", async () => {
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      vi.clearAllMocks();
+
+      await logError(
+        "WhatsApp",
+        "Message to 33612345678 and @jean.dupont-interieur.gouv.fr:agent.tchap.gouv.fr (jean@exemple.fr) failed"
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      const posted = sentTexts()[0];
+      expect(posted).toContain(
+        "Message to …78 and @…:agent.tchap.gouv.fr (…@exemple.fr) failed"
+      );
+      expect(posted).not.toContain("33612345678");
+      expect(posted).not.toContain("jean.dupont");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps references that are not user identifiers", async () => {
+    const { redactUserIdentifiers } = await import("../utils/debugLogger.ts");
+    const text =
+      "Q12345678 JORFTEXT000012345678 port 3000 at 2026-12-28T10:00:00Z room !abc:matrix.org";
+    expect(redactUserIdentifiers(text)).toBe(text);
+  });
+});
