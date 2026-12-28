@@ -151,22 +151,30 @@ describe("people matching", () => {
     })
       .collation(COLLATION)
       .lean();
+    // Every People doc with the record's cleaned name gets the record.
+    const nameKey = (p: { nom: string; prenom: string }) =>
+      `${cleanPeopleName(p.nom)}|${cleanPeopleName(p.prenom)}`;
     const byId = new Map<string, JORFSearchItem[]>();
     for (const item of records) {
-      const idx = people.findIndex(
-        (p) =>
-          cleanPeopleName(p.nom) === cleanPeopleName(item.nom) &&
-          cleanPeopleName(p.prenom) === cleanPeopleName(item.prenom)
-      );
-      if (idx === -1) continue;
-      const id = people[idx]._id.toString();
-      byId.set(id, [...(byId.get(id) ?? []), item]);
+      for (const p of people.filter((p) => nameKey(p) === nameKey(item))) {
+        const id = p._id.toString();
+        byId.set(id, [...(byId.get(id) ?? []), item]);
+      }
     }
+    const keyById = new Map(people.map((p) => [p._id.toString(), nameKey(p)]));
     const users = await User.find({ status: "active" }).lean();
     const out: TaskMaps = new Map();
     for (const u of users) {
       const m = new Map<string, JORFSearchItem[]>();
+      // A user following two copies of one person gets the records once,
+      // through the first of those follows.
+      const seenKeys = new Set<string>();
       for (const f of u.followedPeople) {
+        const key = keyById.get(f.peopleId.toString());
+        if (key !== undefined) {
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+        }
         const recs = (byId.get(f.peopleId.toString()) ?? []).filter(
           (r) => JORFtoDate(r.source_date).getTime() > f.lastUpdate.getTime()
         );
@@ -177,7 +185,7 @@ describe("people matching", () => {
     return out;
   }
 
-  it("builds the same tasks as a linear search over the People list", async () => {
+  it("builds the same tasks as a linear search over the People list, duplicate People docs included", async () => {
     const rand = rng(7);
     const docs = await People.create(
       NOMS.flatMap((nom) => PRENOMS.map((prenom) => ({ nom, prenom })))
