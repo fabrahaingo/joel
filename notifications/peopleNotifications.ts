@@ -7,7 +7,7 @@ import {
 } from "../entities/Session.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import { IPeople, IUser, JORFReference, MessageApp } from "../types.ts";
-import People from "../models/People.ts";
+import People, { PEOPLE_NAME_COLLATION } from "../models/People.ts";
 import User from "../models/User.ts";
 import umami, { UmamiNotificationData } from "../utils/umami.ts";
 import {
@@ -94,7 +94,7 @@ export async function notifyPeopleUpdates(
   const updatedPeopleList: IPeople[] = await People.find({
     $or: filtersbyPrenom
   })
-    .collation({ locale: "fr", strength: 2 })
+    .collation(PEOPLE_NAME_COLLATION)
     .lean();
   if (updatedPeopleList.length === 0) return;
 

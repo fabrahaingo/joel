@@ -8,7 +8,7 @@ import { JORFSEARCH_UNAVAILABLE_TEXT } from "../utils/jorfSearchHealth.ts";
 import { IPeople, ISession } from "../types.ts";
 import { Types } from "mongoose";
 import User from "../models/User.ts";
-import People from "../models/People.ts";
+import People, { PEOPLE_NAME_COLLATION } from "../models/People.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import {
   containsNumber,
@@ -249,7 +249,7 @@ export async function searchPersonHistory(
       nom: JORFRes_data[0].nom,
       prenom: JORFRes_data[0].prenom
     })
-      .collation({ locale: "fr", strength: 2 })
+      .collation(PEOPLE_NAME_COLLATION)
       .lean();
     const numberFollowers =
       peopleFromDB == null
@@ -511,7 +511,7 @@ async function resolvePeopleBatchEntry(
   let alreadyFollowed = false;
   if (session.user != null) {
     const people: IPeople | null = await People.findOne({ nom, prenom })
-      .collation({ locale: "fr", strength: 2 })
+      .collation(PEOPLE_NAME_COLLATION)
       .lean();
     alreadyFollowed =
       people != null &&

@@ -11,11 +11,12 @@ export const REQUEST_TIMEOUT_MS = 10_000;
 
 /**
  * Budget for a request a user is waiting on in a chat: 2 attempts of at most
- * 5 s with a 1 s pause, about 11 s in the worst case. Longer than that, the
- * user is better served by the "unavailable, retry later" answer.
+ * 10 s with a 1 s pause, about 21 s in the worst case. The per-attempt timeout
+ * stays at REQUEST_TIMEOUT_MS: JORFSearch can take several seconds to serve a
+ * long history, and a timed-out lookup is reported to the outage tracker.
  */
 export const INTERACTIVE_RETRY_MAX = 1;
-export const INTERACTIVE_REQUEST_TIMEOUT_MS = 5_000;
+export const INTERACTIVE_REQUEST_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
 
 /**
  * A fault the upstream is expected to recover from on its own, whatever status
