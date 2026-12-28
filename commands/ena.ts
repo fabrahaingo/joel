@@ -1,6 +1,6 @@
 import User from "../models/User.ts";
 import People from "../models/People.ts";
-import { IPeople, ISession, MessageApp, WikidataId } from "../types.ts";
+import { ISession, MessageApp, WikidataId } from "../types.ts";
 import {
   List_Promos_INSP_ENA,
   Promo_ENA_INSP
@@ -241,17 +241,13 @@ async function handlePromoConfirmation(
       session.user = await User.findOrCreate(session);
     }
 
-    const peopleTab: IPeople[] = [];
-
-    for (const contact of context.promoJORFList) {
-      const people = await People.findOrCreate({
+    const peopleTab = await People.findOrCreateMany(
+      context.promoJORFList.map((contact) => ({
         nom: contact.nom,
         prenom: contact.prenom
-      });
-      peopleTab.push(people);
-    }
+      }))
+    );
     await session.user.addFollowedPeopleBulk(peopleTab);
-    await session.user.save();
     await session.sendMessage(
       `Les *${String(peopleTab.length)} personnes* de la promo *${context.promoLabel}* ont été ajoutées à vos contacts.`
     );
@@ -458,17 +454,13 @@ async function handleReferenceConfirmation(
       session.user = await User.findOrCreate(session);
     }
 
-    const peopleTab: IPeople[] = [];
-
-    for (const contact of context.results) {
-      const people = await People.findOrCreate({
+    const peopleTab = await People.findOrCreateMany(
+      context.results.map((contact) => ({
         nom: contact.nom,
         prenom: contact.prenom
-      });
-      peopleTab.push(people);
-    }
+      }))
+    );
     await session.user.addFollowedPeopleBulk(peopleTab);
-    await session.user.save();
     await session.sendMessage(
       `Les *${String(peopleTab.length)} personnes* ont été ajoutées à vos contacts.`
     );
