@@ -79,6 +79,11 @@ async function handleFunctionAnswer(
   return true;
 }
 
+// processMessage strips underscores from incoming messages, so tags such as
+// "cabinet_ministeriel" arrive without them.
+const normalizeFunctionText = (text: string): string =>
+  text.replace(/_/g, "").toLowerCase();
+
 function parseFunctionSelection(selectionText: string): FunctionTags[] {
   const selectedFunctions: FunctionTags[] = [];
 
@@ -94,13 +99,14 @@ function parseFunctionSelection(selectionText: string): FunctionTags[] {
   });
 
   for (const fctValue of textValues) {
+    const normalizedValue = normalizeFunctionText(fctValue);
     let fctIndex = functionTagValues.findIndex(
-      (s: string) => s.toLowerCase() === fctValue.toLowerCase()
+      (s: string) => normalizeFunctionText(s) === normalizedValue
     );
 
     if (fctIndex == -1)
       fctIndex = functionTagKeys.findIndex(
-        (s: string) => s.toLowerCase() === fctValue.toLowerCase()
+        (s: string) => normalizeFunctionText(s) === normalizedValue
       );
 
     if (fctIndex != -1) selectedFunctions.push(functionTagValues[fctIndex]);
