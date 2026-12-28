@@ -45,6 +45,10 @@ function convertPeopleIdStringsToObjectIds(
     .filter((id): id is Types.ObjectId => id !== undefined);
 }
 
+function cleanNameKey(nom: string, prenom: string): string {
+  return JSON.stringify([cleanPeopleName(nom), cleanPeopleName(prenom)]);
+}
+
 export async function notifyPeopleUpdates(
   updatedRecords: JORFSearchItem[],
   enabledApps: MessageApp[],
@@ -76,7 +80,7 @@ export async function notifyPeopleUpdates(
     .map((i) => JSON.parse(i) as { nom: string; prenom: string })
     .reduce(
       (acc: Record<string, { nom: string; prenom: string }[]>, person) => {
-        acc[person.prenom] = (acc[person.prenom] ??= []).concat([person]);
+        (acc[person.prenom] ??= []).push(person);
         return acc;
       },
       {}
@@ -126,30 +130,26 @@ export async function notifyPeopleUpdates(
   }).lean();
   if (usersFollowingPeople.length === 0) return;
 
-  const cleanPeopleInfo = updatedPeopleList.map((p) => ({
-    prenom: cleanPeopleName(p.prenom),
-    nom: cleanPeopleName(p.nom)
-  }));
+  // Keyed on the cleaned names; the first People doc wins when several clean
+  // to the same key.
+  const peopleIdStrByCleanName = new Map<string, string>();
+  for (const p of updatedPeopleList) {
+    const key = cleanNameKey(p.nom, p.prenom);
+    if (!peopleIdStrByCleanName.has(key))
+      peopleIdStrByCleanName.set(key, p._id.toString());
+  }
 
   const updatedPeoplebyIdMap = new Map<string, JORFSearchItem[]>();
 
-  updatedRecords.forEach((item) => {
-    const peopleIdx = cleanPeopleInfo.findIndex(
-      (p) =>
-        p.nom === cleanPeopleName(item.nom) &&
-        p.prenom === cleanPeopleName(item.prenom)
+  for (const item of updatedRecords) {
+    const peopleIdStr = peopleIdStrByCleanName.get(
+      cleanNameKey(item.nom, item.prenom)
     );
-    if (peopleIdx !== -1) {
-      updatedPeoplebyIdMap.set(
-        updatedPeopleList[peopleIdx]._id.toString(),
-        (
-          updatedPeoplebyIdMap.get(
-            updatedPeopleList[peopleIdx]._id.toString()
-          ) ?? []
-        ).concat([item])
-      );
-    }
-  });
+    if (peopleIdStr === undefined) continue;
+    const list = updatedPeoplebyIdMap.get(peopleIdStr);
+    if (list === undefined) updatedPeoplebyIdMap.set(peopleIdStr, [item]);
+    else list.push(item);
+  }
 
   const userUpdateTasks: NotificationTask<string>[] = [];
 

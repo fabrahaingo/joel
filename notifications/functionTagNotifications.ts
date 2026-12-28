@@ -111,8 +111,9 @@ export async function notifyFunctionTagsUpdates(
   updatedRecords.forEach((item) => {
     (Object.keys(item) as (keyof JORFSearchItem)[]).forEach((key) => {
       if (isFunctionTag(key)) {
-        const currentItems = updatedTagMap.get(key) ?? [];
-        updatedTagMap.set(key, [...currentItems, item]);
+        const currentItems = updatedTagMap.get(key);
+        if (currentItems === undefined) updatedTagMap.set(key, [item]);
+        else currentItems.push(item);
       }
     });
   });
