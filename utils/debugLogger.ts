@@ -258,7 +258,25 @@ const startDebugPost = async (text: string): Promise<void> => {
  * Queues the Telegram debug post without waiting for it: an alert must not
  * delay the user-facing path that raised it. The post never rejects.
  */
-const postDebugMessage = (text: string): void => {
+/**
+ * Masks the identifiers of users in an alert bound for the debug chat, a
+ * third-party store: phone numbers and other numeric chat ids keep their last
+ * two digits, Matrix user ids and email addresses keep their server or domain.
+ * The console keeps the full text.
+ */
+export const redactUserIdentifiers = (text: string): string =>
+  text
+    .replace(/(?<![\w.@])[\w.+-]+@([A-Za-z0-9-]+\.[A-Za-z0-9.-]+)/g, "…@$1")
+    .replace(
+      /(?<![\w@])@[A-Za-z0-9._=/+-]+:([A-Za-z0-9.-]+(?::\d+)?)/g,
+      "@…:$1"
+    )
+    .replace(/(?<![\w.])\+?\d{6,15}(?![\w.])/g, (digits) =>
+      digits.length > 2 ? `…${digits.slice(-2)}` : digits
+    );
+
+const postDebugMessage = (rawText: string): void => {
+  const text = redactUserIdentifiers(rawText);
   if (pendingDebugPosts.size >= MAX_QUEUED_DEBUG_POSTS) {
     _consoleError("Debug alert backlog full: alert not sent to Telegram.");
     return;
