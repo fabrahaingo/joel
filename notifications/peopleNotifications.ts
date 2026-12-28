@@ -130,25 +130,32 @@ export async function notifyPeopleUpdates(
   }).lean();
   if (usersFollowingPeople.length === 0) return;
 
-  // Keyed on the cleaned names; the first People doc wins when several clean
-  // to the same key.
-  const peopleIdStrByCleanName = new Map<string, string>();
+  // Keyed on the cleaned names. People has no unique index, so one name can
+  // have several People docs (created concurrently): each gets the records,
+  // so the followers of every copy are notified.
+  const peopleIdStrsByCleanName = new Map<string, string[]>();
+  const cleanNameByPeopleIdStr = new Map<string, string>();
   for (const p of updatedPeopleList) {
     const key = cleanNameKey(p.nom, p.prenom);
-    if (!peopleIdStrByCleanName.has(key))
-      peopleIdStrByCleanName.set(key, p._id.toString());
+    const idStr = p._id.toString();
+    cleanNameByPeopleIdStr.set(idStr, key);
+    const ids = peopleIdStrsByCleanName.get(key);
+    if (ids === undefined) peopleIdStrsByCleanName.set(key, [idStr]);
+    else ids.push(idStr);
   }
 
   const updatedPeoplebyIdMap = new Map<string, JORFSearchItem[]>();
 
   for (const item of updatedRecords) {
-    const peopleIdStr = peopleIdStrByCleanName.get(
+    const peopleIdStrs = peopleIdStrsByCleanName.get(
       cleanNameKey(item.nom, item.prenom)
     );
-    if (peopleIdStr === undefined) continue;
-    const list = updatedPeoplebyIdMap.get(peopleIdStr);
-    if (list === undefined) updatedPeoplebyIdMap.set(peopleIdStr, [item]);
-    else list.push(item);
+    if (peopleIdStrs === undefined) continue;
+    for (const peopleIdStr of peopleIdStrs) {
+      const list = updatedPeoplebyIdMap.get(peopleIdStr);
+      if (list === undefined) updatedPeoplebyIdMap.set(peopleIdStr, [item]);
+      else list.push(item);
+    }
   }
 
   const userUpdateTasks: NotificationTask<string>[] = [];
@@ -160,6 +167,8 @@ export async function notifyPeopleUpdates(
 
   for (const user of usersFollowingPeople) {
     const newUserPeopleUpdates = new Map<string, JORFSearchItem[]>();
+    // A user following two copies of one person gets the records once.
+    const userCleanNames = new Set<string>();
 
     user.followedPeople
       .filter(
@@ -168,6 +177,13 @@ export async function notifyPeopleUpdates(
           (retroactive?.keys?.has(peopleFollow.peopleId.toString()) ?? true)
       )
       .forEach((peopleFollow) => {
+        const cleanName = cleanNameByPeopleIdStr.get(
+          peopleFollow.peopleId.toString()
+        );
+        if (cleanName !== undefined) {
+          if (userCleanNames.has(cleanName)) return;
+          userCleanNames.add(cleanName);
+        }
         const dateFilteredUserOrgUpdates: JORFSearchItem[] = (
           updatedPeoplebyIdMap.get(peopleFollow.peopleId.toString()) ?? []
         ).filter(
