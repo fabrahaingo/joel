@@ -1,12 +1,12 @@
-import { ISession } from "../types.ts";
+import { ISession, IUser } from "../types.ts";
 import { processMessage } from "../commands/Commands.ts";
 import { logError } from "./debugLogger.ts";
 import { triggerPendingNotifications } from "../commands/triggerPendingNotifications.ts";
 import User from "../models/User.ts";
+import { loadUser } from "../entities/Session.ts";
 
 interface MessageWorkflowOptions {
   isReply?: boolean;
-  beforeProcessing?: () => Promise<void>;
   errorContext?: string;
   isFirstMessage?: boolean;
 }
@@ -20,38 +20,49 @@ export async function handleIncomingMessage(
   text: string,
   options?: MessageWorkflowOptions
 ): Promise<void> {
-  const { beforeProcessing, isReply, errorContext, isFirstMessage } =
-    options ?? {};
+  const { isReply, errorContext, isFirstMessage } = options ?? {};
   try {
+    const trimmedText = text.trim();
+    const filter = { messageApp: session.messageApp, chatId: session.chatId };
     // Any inbound reopens the 24h window: clear re-engagement state so a future
     // pending cycle starts fresh (reminder cadence + cap reset from here).
-    const res = await User.updateOne(
-      { messageApp: session.messageApp, chatId: session.chatId },
-      {
-        $set: {
-          lastEngagementAt: session.lastEngagementAt,
-          status: "active",
-          waitingReengagement: false,
-          reengagementReminderCount: 0
-        }
-      }
-    );
+    const inboundReset = {
+      lastEngagementAt: session.lastEngagementAt,
+      status: "active" as const,
+      waitingReengagement: false,
+      reengagementReminderCount: 0
+    };
+    // The user lookup runs alongside the reset; the reset fields are applied
+    // to what it returns, so the loaded user matches the stored one whichever
+    // of the two the database ran first.
+    const prefetchUser = trimmedText !== "" && session.user == null;
+    const [res, rawUsers] = await Promise.all([
+      User.updateOne(filter, { $set: inboundReset }),
+      prefetchUser ? User.find(filter).lean<IUser[]>() : null
+    ]);
     session.log({
       event: "/message-received",
       payload: { has_account: res.modifiedCount > 0 }
     });
 
-    if (beforeProcessing) await beforeProcessing();
-
     if (isReply !== undefined) {
       session.isReply = isReply;
     }
-    const trimmedText = text.trim();
     if (trimmedText === "") return;
 
     session.sendTypingAction();
 
-    const user = await session.loadUser();
+    let user: IUser | null;
+    if (rawUsers === null) {
+      user = await session.loadUser();
+    } else {
+      user = await loadUser(
+        session,
+        rawUsers.map((raw) => User.hydrate({ ...raw, ...inboundReset }))
+      );
+      session.user = user;
+    }
+
     if (user != null && user.pendingNotifications.length > 0) {
       await triggerPendingNotifications(session);
       await user.updateInteractionMetrics();

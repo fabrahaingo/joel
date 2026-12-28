@@ -28,29 +28,57 @@ function uniqueStrings(values: string[]): string[] {
   return Array.from(new Set(values));
 }
 
+/**
+ * Deletes the people and organisations among the given ones that no user
+ * follows any more: one query per kind finds those still followed, one
+ * deleteMany removes the rest.
+ */
 export async function deleteEntitiesWithNoFollowers(
   peopleIds: Types.ObjectId[],
   organisationIds: string[]
 ): Promise<void> {
-  for (const peopleId of peopleIds) {
-    const isStillFollowed = await User.exists({
-      "followedPeople.peopleId": peopleId
-    });
-    if (isStillFollowed === null) {
-      await People.deleteOne({ _id: peopleId });
-      umami.log({ event: "/person-deletion-no-follow" });
-    }
-  }
+  await Promise.all([
+    deletePeopleWithNoFollowers(uniqueObjectIds(peopleIds)),
+    deleteOrganisationsWithNoFollowers(uniqueStrings(organisationIds))
+  ]);
+}
 
-  for (const wikidataId of organisationIds) {
-    const isStillFollowed = await User.exists({
-      "followedOrganisations.wikidataId": wikidataId
-    });
-    if (isStillFollowed === null) {
-      await Organisation.deleteOne({ wikidataId });
-      umami.log({ event: "/organisation-deletion-no-follow" });
-    }
-  }
+async function deletePeopleWithNoFollowers(
+  peopleIds: Types.ObjectId[]
+): Promise<void> {
+  if (peopleIds.length === 0) return;
+  const stillFollowed = await User.aggregate<{ _id: Types.ObjectId }>([
+    { $match: { "followedPeople.peopleId": { $in: peopleIds } } },
+    { $unwind: "$followedPeople" },
+    { $match: { "followedPeople.peopleId": { $in: peopleIds } } },
+    { $group: { _id: "$followedPeople.peopleId" } }
+  ]);
+  const followed = new Set(stillFollowed.map(({ _id }) => _id.toString()));
+  const orphans = peopleIds.filter((id) => !followed.has(id.toString()));
+  if (orphans.length === 0) return;
+
+  const { deletedCount } = await People.deleteMany({ _id: { $in: orphans } });
+  for (let i = 0; i < deletedCount; i++)
+    umami.log({ event: "/person-deletion-no-follow" });
+}
+
+async function deleteOrganisationsWithNoFollowers(
+  wikidataIds: string[]
+): Promise<void> {
+  if (wikidataIds.length === 0) return;
+  const followed = new Set(
+    await User.distinct<string>("followedOrganisations.wikidataId", {
+      "followedOrganisations.wikidataId": { $in: wikidataIds }
+    })
+  );
+  const orphans = wikidataIds.filter((id) => !followed.has(id));
+  if (orphans.length === 0) return;
+
+  const { deletedCount } = await Organisation.deleteMany({
+    wikidataId: { $in: orphans }
+  });
+  for (let i = 0; i < deletedCount; i++)
+    umami.log({ event: "/organisation-deletion-no-follow" });
 }
 
 export async function deleteUserAndCleanup(

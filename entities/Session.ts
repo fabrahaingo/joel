@@ -23,13 +23,23 @@ export interface ExternalMessageOptions {
   keyboard?: Keyboard;
 }
 
-export async function loadUser(session: ISession): Promise<IUser | null> {
+/**
+ * Loads the user of `session`, deleting it if it follows nothing, clearing an
+ * expired transfer code and syncing a changed roomId.
+ *
+ * `matchingUsers`, when given, is the result of the `{ messageApp, chatId }`
+ * lookup already run by the caller, which spares a round trip.
+ */
+export async function loadUser(
+  session: ISession,
+  matchingUsers?: IUser[]
+): Promise<IUser | null> {
   try {
     if (session.user != null) return session.user;
 
     let user: IUser | null = null;
 
-    const matchingUsers: IUser[] = await User.find({
+    matchingUsers ??= await User.find({
       messageApp: session.messageApp,
       chatId: session.chatId
     });

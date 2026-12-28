@@ -10,6 +10,14 @@ export const BASE_RETRY_DELAY_MS = 1000;
 export const REQUEST_TIMEOUT_MS = 10_000;
 
 /**
+ * Budget for a request a user is waiting on in a chat: 2 attempts of at most
+ * 5 s with a 1 s pause, about 11 s in the worst case. Longer than that, the
+ * user is better served by the "unavailable, retry later" answer.
+ */
+export const INTERACTIVE_RETRY_MAX = 1;
+export const INTERACTIVE_REQUEST_TIMEOUT_MS = 5_000;
+
+/**
  * A fault the upstream is expected to recover from on its own, whatever status
  * line carried it. Statuses alone cannot express this: a 4xx normally means
  * "do not try again", yet some upstreams answer a throttled or half-broken

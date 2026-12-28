@@ -7,7 +7,7 @@ import { IOrganisation, IPeople, ISession, IUser } from "../types.ts";
 import Organisation from "../models/Organisation.ts";
 import { parseIntAnswers } from "../utils/text.utils.ts";
 import { Types } from "mongoose";
-import User from "../models/User.ts";
+import User, { removeUserFollows } from "../models/User.ts";
 import {
   getJORFSearchLinkOrganisation,
   getJORFSearchLinkFunctionTag,
@@ -175,21 +175,24 @@ export async function getAllUserFollowsOrdered(
     a.functionTag.localeCompare(b.functionTag)
   );
 
-  let followedOrganisations: IOrganisation[] = [];
-  if (user.followedOrganisations.length > 0)
-    followedOrganisations = await Organisation.find({
-      wikidataId: { $in: user.followedOrganisations.map((o) => o.wikidataId) }
-    }).lean();
+  const [followedOrganisations, followedPeoples] = await Promise.all([
+    user.followedOrganisations.length > 0
+      ? Organisation.find({
+          wikidataId: {
+            $in: user.followedOrganisations.map((o) => o.wikidataId)
+          }
+        }).lean<IOrganisation[]>()
+      : Promise.resolve<IOrganisation[]>([]),
+    user.followedPeople.length > 0
+      ? People.find({
+          _id: { $in: user.followedPeople.map((p) => p.peopleId) }
+        }).lean<IPeople[]>()
+      : Promise.resolve<IPeople[]>([])
+  ]);
 
   followedOrganisations.sort((a, b) =>
     a.nom.toUpperCase().localeCompare(b.nom.toUpperCase())
   );
-
-  let followedPeoples: IPeople[] = [];
-  if (user.followedPeople.length > 0)
-    followedPeoples = await People.find({
-      _id: { $in: user.followedPeople.map((p) => p.peopleId) }
-    }).lean();
 
   const followedPeopleTab: {
     nomPrenom: string;
@@ -534,29 +537,14 @@ export const unfollowFromStr = async (
       }
     }
 
-    const namesToRemove = unfollowedNamesIdx.map(
-      (idx) => session.user?.followedNames[idx]
-    );
-
-    for (const peopleId of unfollowedPeopleId)
-      await session.user.removeFollowedPeople(peopleId);
-
-    for (const name of namesToRemove)
-      if (name !== undefined) await session.user.removeFollowedName(name);
-
-    for (const meta of unfollowedMeta)
-      await session.user.removeFollowedAlertString(meta.alertString);
-
-    for (const org of unfollowedOrganisations)
-      await session.user.removeFollowedOrganisation(org.wikidataId);
-
-    for (const fct of unfollowedFunctions)
-      await session.user.removeFollowedFunction(fct);
-
-    await deleteEntitiesWithNoFollowers(
-      unfollowedPeopleId,
-      unfollowedOrganisations.map((org) => org.wikidataId)
-    );
+    const followedNames = session.user.followedNames;
+    await removeUserFollows(session.user, {
+      peopleIds: unfollowedPeopleId,
+      names: unfollowedNamesIdx.map((idx) => followedNames[idx]),
+      alertStrings: unfollowedMeta.map((meta) => meta.alertString),
+      wikidataIds: unfollowedOrganisations.map((org) => org.wikidataId),
+      functionTags: unfollowedFunctions
+    });
 
     // Delete the user if it doesn't follow anything any more
     if (session.user.followsNothing()) {
@@ -565,6 +553,21 @@ export const unfollowFromStr = async (
     }
 
     await session.sendMessage(text);
+
+    // Orphan cleanup only matters to storage: it runs once the user has the
+    // answer, and its failure does not undo the unfollow.
+    try {
+      await deleteEntitiesWithNoFollowers(
+        unfollowedPeopleId,
+        unfollowedOrganisations.map((org) => org.wikidataId)
+      );
+    } catch (error) {
+      await logError(
+        session.messageApp,
+        "Error deleting entities left without followers",
+        error
+      );
+    }
     return true;
   } catch (error) {
     await logError(session.messageApp, "Error in /list command", error);

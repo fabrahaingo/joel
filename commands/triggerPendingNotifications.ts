@@ -25,6 +25,17 @@ const PENDING_KEPT_TEXT = `${JORFSEARCH_UNAVAILABLE_TEXT}
 
 Vos notifications en attente sont conservées et vous seront envoyées à votre prochain message.`;
 
+/** The stored publications of pending text-alert batches, as plain objects. */
+async function findPendingPublications(
+  ids: JORFReference[]
+): Promise<JORFSearchPublication[]> {
+  if (ids.length === 0) return [];
+  return await Publication.find(
+    { id: { $in: ids } },
+    { _id: 0, __v: 0, normalizedTitle: 0, normalizedTitleWords: 0 }
+  ).lean<JORFSearchPublication[]>();
+}
+
 export const triggerPendingNotifications = async (
   session: ISession
 ): Promise<void> => {
@@ -118,8 +129,9 @@ export const triggerPendingNotifications = async (
     // the refs that failed, so one failure keeps the whole pile for later and
     // skips the refs not fetched yet.
     const failedReferences: JORFReference[] = [];
-    await Promise.all(
-      uniqueReferences.map((ref) =>
+    const [candidateJORFPublications] = await Promise.all([
+      findPendingPublications(source_id_publications),
+      ...uniqueReferences.map((ref) =>
         limit(async () => {
           if (failedReferences.length > 0) return;
           const res = await callJORFSearchReference(
@@ -134,15 +146,12 @@ export const triggerPendingNotifications = async (
           itemsOut.set(ref, res);
         })
       )
-    );
+    ]);
 
     if (failedReferences.length > 0) {
       await session.sendMessage(PENDING_KEPT_TEXT);
       return;
     }
-
-    const candidateJORFPublications: JORFSearchPublication[] =
-      await Publication.find({ id: { $in: source_id_publications } });
 
     const itemsOf = (refs: Iterable<JORFReference>): JORFSearchItem[] =>
       [...new Set(refs)].flatMap((ref) => itemsOut.get(ref) ?? []);
