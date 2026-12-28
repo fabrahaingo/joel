@@ -18,6 +18,8 @@ import { logError, logErrorForApps, logWarning } from "./debugLogger.ts";
 import { IPublication, Publication } from "../models/Publication.ts";
 import {
   assertJsonPayload,
+  INTERACTIVE_REQUEST_TIMEOUT_MS,
+  INTERACTIVE_RETRY_MAX,
   REQUEST_TIMEOUT_MS,
   RETRY_MAX,
   shouldRetry,
@@ -76,12 +78,28 @@ function logJORFSearchError(
 export interface JORFSearchRequestOptions {
   /** Called before each retry, e.g. to keep a typing indicator alive. */
   onRetry?: () => void;
+  /**
+   * A user is waiting on the answer: use the interactive budget, with fewer
+   * retries ({@link INTERACTIVE_RETRY_MAX}, {@link INTERACTIVE_REQUEST_TIMEOUT_MS}).
+   */
+  interactive?: boolean;
+  /**
+   * Serve and store the answer in the short-lived people cache (see
+   * {@link callJORFSearchPeople}). Only for lookups shown to a user: the
+   * notification pipeline must always see fresh data.
+   */
+  cache?: boolean;
 }
 
-/** Re-sends the typing indicator on each retry: it lapses after a few seconds. */
+/**
+ * Options for a lookup made on behalf of a user waiting in a chat: the short
+ * interactive retry budget, and the typing indicator re-sent on each retry
+ * (it lapses after a few seconds).
+ */
 export const keepTypingWhileRetrying = (
   session: Pick<ISession, "sendTypingAction">
 ): JORFSearchRequestOptions => ({
+  interactive: true,
   onRetry: () => {
     session.sendTypingAction();
   }
@@ -92,15 +110,16 @@ interface RequestWithRetryParams<T> {
   messageApps: MessageApp[];
   /** Alert raised for an error that is not worth retrying. */
   errorLabel: string;
-  request: () => Promise<T>;
+  /** Sends one attempt, bounded by `timeoutMs`. */
+  request: (timeoutMs: number) => Promise<T>;
   options?: JORFSearchRequestOptions;
   /** Upstream named in the alert; anything but JORFSearch leaves its health alone. */
   upstream?: "JORFSearch" | "Wikidata";
 }
 
 /**
- * Runs `request` with the shared retry budget and reports its outcome to
- * {@link jorfSearchHealth}.
+ * Runs `request` with the retry budget its options ask for (interactive or
+ * full) and reports its outcome to {@link jorfSearchHealth}.
  *
  * Once an outage is known, a request gets a single attempt: it doubles as the
  * probe that detects the recovery, and spares the user the full back-off
@@ -117,13 +136,19 @@ async function requestWithRetry<T>({
   upstream = "JORFSearch"
 }: RequestWithRetryParams<T>): Promise<T | null> {
   const tracksHealth = upstream === "JORFSearch";
+  const interactive = options?.interactive === true;
+  const timeoutMs = interactive
+    ? INTERACTIVE_REQUEST_TIMEOUT_MS
+    : REQUEST_TIMEOUT_MS;
   const maxAttempts =
-    tracksHealth && !jorfSearchHealth.isHealthy() ? 1 : RETRY_MAX + 1;
+    tracksHealth && !jorfSearchHealth.isHealthy()
+      ? 1
+      : (interactive ? INTERACTIVE_RETRY_MAX : RETRY_MAX) + 1;
 
   for (let attempt = 1; ; attempt++) {
     let result: T;
     try {
-      result = await request();
+      result = await request(timeoutMs);
     } catch (error) {
       if (!shouldRetry(error)) {
         await logErrorForApps(messageApps, errorLabel, error);
@@ -156,19 +181,123 @@ async function requestWithRetry<T>({
   }
 }
 
+/**
+ * People lookups shown to users, keyed by {@link peopleCacheKey}. A search
+ * followed by "Suivre" or "Historique complet" asks for the same name within
+ * seconds; each upstream call takes 0.3 to 2 s.
+ */
+const PEOPLE_CACHE_TTL_MS = 5 * 60 * 1000;
+const PEOPLE_CACHE_MAX_ENTRIES = 500;
+// Map order is the eviction order: a hit moves its entry to the end.
+const peopleCache = new Map<
+  string,
+  { items: JORFSearchItem[]; storedAt: number }
+>();
+const peopleInFlight = new Map<string, Promise<PeopleLookup | null>>();
+
+interface PeopleLookup {
+  items: JORFSearchItem[];
+  /** JORFSearch redirected the name to the person's canonical spelling. */
+  redirected: boolean;
+}
+
+/** Test seam: empties the people cache. */
+export function resetJORFSearchPeopleCache(): void {
+  peopleCache.clear();
+  peopleInFlight.clear();
+}
+
+/**
+ * The path of the request URL itself: two names share an entry only when they
+ * fetch the same URL, so no spelling can store its answer under another one.
+ */
+function peopleCacheKey(peopleName: string): string {
+  return new URL(getJORFSearchLinkPeople(peopleName)).pathname;
+}
+
+function readPeopleCache(key: string): JORFSearchItem[] | null {
+  const entry = peopleCache.get(key);
+  if (entry === undefined) return null;
+  peopleCache.delete(key);
+  if (Date.now() - entry.storedAt >= PEOPLE_CACHE_TTL_MS) return null;
+  peopleCache.set(key, entry);
+  return [...entry.items];
+}
+
+function writePeopleCache(key: string, items: JORFSearchItem[]): void {
+  peopleCache.delete(key);
+  peopleCache.set(key, { items, storedAt: Date.now() });
+  while (peopleCache.size > PEOPLE_CACHE_MAX_ENTRIES) {
+    const oldest = peopleCache.keys().next().value;
+    if (oldest === undefined) break;
+    peopleCache.delete(oldest);
+  }
+}
+
+/**
+ * Fetches the JORFSearch records of a person.
+ *
+ * With `options.cache`, an answer less than {@link PEOPLE_CACHE_TTL_MS} old is
+ * served from memory, and concurrent lookups of the same name share one
+ * request. Failures (`null`) are never stored. When JORFSearch redirects the
+ * name to the person's canonical spelling, the answer is stored under that
+ * spelling too, since the follow-up commands use it.
+ */
 export async function callJORFSearchPeople(
   peopleName: string,
   messageApp: MessageApp,
   options?: JORFSearchRequestOptions
 ): Promise<JORFSearchItem[] | null> {
-  return await requestWithRetry({
+  if (options?.cache !== true) {
+    return (
+      (await fetchJORFSearchPeople(peopleName, messageApp, options))?.items ??
+      null
+    );
+  }
+
+  // One spelling for both the request and the key: any whitespace (including
+  // the invisible kinds a URL keeps percent-encoded) becomes a single space.
+  const name = peopleName.replace(/\s+/g, " ");
+  const key = peopleCacheKey(name);
+  const cached = readPeopleCache(key);
+  if (cached !== null) return cached;
+
+  let pending = peopleInFlight.get(key);
+  if (pending === undefined) {
+    pending = fetchJORFSearchPeople(name, messageApp, options);
+    peopleInFlight.set(key, pending);
+    try {
+      const lookup = await pending;
+      if (lookup !== null) {
+        writePeopleCache(key, lookup.items);
+        if (lookup.redirected && lookup.items.length > 0) {
+          const { prenom, nom } = lookup.items[0];
+          writePeopleCache(peopleCacheKey(`${prenom} ${nom}`), lookup.items);
+        }
+      }
+    } finally {
+      peopleInFlight.delete(key);
+    }
+  }
+  const lookup = await pending;
+  return lookup === null ? null : [...lookup.items];
+}
+
+async function fetchJORFSearchPeople(
+  peopleName: string,
+  messageApp: MessageApp,
+  options?: JORFSearchRequestOptions
+): Promise<PeopleLookup | null> {
+  return await requestWithRetry<PeopleLookup | null>({
     kind: "people",
     messageApps: [messageApp],
     errorLabel: "Error in callJORFSearchPeople",
     options,
-    request: () =>
+    request: (timeout) =>
       jorfAxios
-        .get<JORFSearchResponse>(getJORFSearchLinkPeople(peopleName, true))
+        .get<JORFSearchResponse>(getJORFSearchLinkPeople(peopleName, true), {
+          timeout
+        })
         .then(async (res1: AxiosResponse<JORFSearchResponse>) => {
           if (res1.data === null) {
             logJORFSearchError("people", messageApp);
@@ -182,7 +311,7 @@ export async function callJORFSearchPeople(
               messageApp,
               payload: { ...cleanedItems.processingStats }
             });
-            return cleanedItems.cleanItems;
+            return { items: cleanedItems.cleanItems, redirected: false };
           } // If it worked
 
           // If the peopleName had nom/prenom inverted or bad formatting:
@@ -201,7 +330,9 @@ export async function callJORFSearchPeople(
               event: "/jorfsearch-request-people-formatted",
               messageApp
             });
-            const res2 = await jorfAxios.get<JORFSearchResponse>(url);
+            const res2 = await jorfAxios.get<JORFSearchResponse>(url, {
+              timeout
+            });
             if (res2.data && typeof res2.data !== "string") {
               const cleanedItems = cleanJORFItems(res2.data);
               umami.log({
@@ -209,7 +340,7 @@ export async function callJORFSearchPeople(
                 messageApp,
                 payload: { ...cleanedItems.processingStats }
               });
-              return cleanedItems.cleanItems;
+              return { items: cleanedItems.cleanItems, redirected: true };
             }
             logJORFSearchError("people", messageApp);
             return null;
@@ -235,14 +366,15 @@ async function callJORFSearchDay(
     kind: "date",
     messageApps,
     errorLabel: "Error in callJORFSearchDay",
-    request: () =>
+    request: (timeout) =>
       jorfAxios
         .get<JORFSearchResponse>(
           encodeURI(
             `https://jorfsearch.steinertriples.ch/${
               dateDMY // format day = "18-02-2024";
             }?format=JSON`
-          )
+          ),
+          { timeout }
         )
         .then((res) => {
           const data = assertJsonPayload(res.data, "JORFSearch (day records)");
@@ -435,10 +567,11 @@ export async function callJORFSearchTag(
     messageApps: [messageApp],
     errorLabel: "Error in callJORFSearchTag",
     options,
-    request: () =>
+    request: (timeout) =>
       jorfAxios
         .get<JORFSearchResponse>(
-          getJORFSearchLinkFunctionTag(tag, true, tagValue)
+          getJORFSearchLinkFunctionTag(tag, true, tagValue),
+          { timeout }
         )
         .then((res) => {
           const data = assertJsonPayload(res.data, "JORFSearch (function tag)");
@@ -463,12 +596,13 @@ export async function callJORFSearchOrganisation(
     messageApps: [messageApp],
     errorLabel: "Error in callJORFSearchOrganisation",
     options,
-    request: () =>
+    request: (timeout) =>
       jorfAxios
         .get<JORFSearchResponse>(
           encodeURI(
             `https://jorfsearch.steinertriples.ch/${wikiId.toUpperCase()}?format=JSON`
-          )
+          ),
+          { timeout }
         )
         .then((res) => {
           const data = assertJsonPayload(res.data, "JORFSearch (organisation)");
@@ -518,9 +652,9 @@ export async function searchOrganisationWikidataId(
     upstream: "Wikidata",
     errorLabel: `Error in searchOrganisationWikidataId when fetching url ${wikidataUrl} with search term ${org_name}`,
     options,
-    request: () =>
+    request: (timeout) =>
       jorfAxios
-        .get<string | null | WikiDataAPIResponse>(wikidataUrl)
+        .get<string | null | WikiDataAPIResponse>(wikidataUrl, { timeout })
         .then(async (r) => {
           if (r.data === null || typeof r.data === "string") {
             await logError(
@@ -552,9 +686,9 @@ export async function searchOrganisationWikidataId(
     messageApps: [messageApp],
     errorLabel: `Error in searchOrganisationWikidataId when fetching url ${jorfUrl} with search term ${org_name}`,
     options,
-    request: () =>
+    request: (timeout) =>
       jorfAxios
-        .get<{ name: string; id: WikidataId }[] | null>(jorfUrl)
+        .get<{ name: string; id: WikidataId }[] | null>(jorfUrl, { timeout })
         .then((res) => {
           const data = assertJsonPayload(res.data, "JORFSearch (wikidata)");
           return data.map((o) => ({
@@ -667,12 +801,13 @@ export async function callJORFSearchReference(
     messageApps: [messageApp],
     errorLabel: "Error in callJORFSearchReference",
     options,
-    request: () =>
+    request: (timeout) =>
       jorfAxios
         .get<JORFSearchResponse>(
           encodeURI(
             `https://jorfsearch.steinertriples.ch/doc/${reference.toUpperCase()}?format=JSON`
-          )
+          ),
+          { timeout }
         )
         .then((res) => {
           const data = assertJsonPayload(res.data, "JORFSearch (reference)");

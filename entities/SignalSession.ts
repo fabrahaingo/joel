@@ -6,11 +6,16 @@ import {
   MessageSendingOptionsInternal,
   recordSuccessfulDelivery
 } from "./Session.ts";
-import umami, { UmamiEvent, UmamiLogger } from "../utils/umami.ts";
+import umami, { UmamiEvent } from "../utils/umami.ts";
 import { markdown2plainText, splitText } from "../utils/text.utils.ts";
 import { SignalRestClient } from "../utils/signalRestClient.ts";
 import { KEYBOARD_KEYS } from "./Keyboard.ts";
 import { logError } from "../utils/debugLogger.ts";
+import {
+  chatThrottleKey,
+  markSent,
+  waitForChatSlot
+} from "../utils/chatThrottle.ts";
 
 const SignalMessageApp: MessageApp = "Signal";
 
@@ -174,9 +179,6 @@ export async function sendSignalAppMessage(
   preSplitChunks?: string[],
   startChunk = 0
 ): Promise<boolean> {
-  const umamiLogger: UmamiLogger = options.useAsyncUmamiLog
-    ? umami.logAsync
-    : umami.log;
   const userPhoneIdInt = userPhoneId.startsWith("+")
     ? userPhoneId
     : "+" + userPhoneId;
@@ -184,25 +186,24 @@ export async function sendSignalAppMessage(
   const mArr =
     preSplitChunks ??
     splitText(markdown2plainText(message), SIGNAL_MESSAGE_CHAR_LIMIT);
+  const throttleKey = chatThrottleKey(SignalMessageApp, userPhoneId);
+  const spacingMs = SIGNAL_COOL_DOWN_DELAY_SECONDS * 1000;
   let i = startChunk;
   try {
     for (; i < mArr.length; i++) {
+      // Space the chunks of one message to avoid the Signal API rate limit.
+      // The final chunk sets no spacing: what comes next (e.g. the poll menu
+      // sent right after the text) goes out at once.
+      const isLastChunk = i === mArr.length - 1;
+      await waitForChatSlot(throttleKey, isLastChunk ? 0 : spacingMs);
       await signalCli.sendMessage(userPhoneIdInt, mArr[i]);
+      if (!isLastChunk) markSent(throttleKey, spacingMs);
 
-      await umamiLogger({
+      umami.log({
         event: "/message-sent",
         messageApp: "Signal",
         hasAccount: options.hasAccount
       });
-
-      // Space chunks out to avoid the Signal API rate limit, but not after the
-      // final chunk — a trailing delay only holds up whatever comes next
-      // (e.g. the poll menu sent right after the text).
-      if (i < mArr.length - 1) {
-        await new Promise((resolve) =>
-          setTimeout(resolve, SIGNAL_COOL_DOWN_DELAY_SECONDS * 1000)
-        );
-      }
     }
     await recordSuccessfulDelivery(SignalMessageApp, userPhoneId);
   } catch (error) {

@@ -2,6 +2,7 @@ import { ISession, JORFReference } from "../types.ts";
 import { logError } from "../utils/debugLogger.ts";
 import { timeDaysBetweenDates } from "../utils/date.utils.ts";
 import { notifyAllFollows } from "../notifications/runNotificationProcess.ts";
+import { withOwnDispatchLimits } from "../notifications/notificationDispatch.ts";
 import { notifyPeopleUpdates } from "../notifications/peopleNotifications.ts";
 import { notifyOrganisationsUpdates } from "../notifications/organisationNotifications.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
@@ -24,6 +25,17 @@ const FETCH_CONCURRENCY = 4;
 const PENDING_KEPT_TEXT = `${JORFSEARCH_UNAVAILABLE_TEXT}
 
 Vos notifications en attente sont conservées et vous seront envoyées à votre prochain message.`;
+
+/** The stored publications of pending text-alert batches, as plain objects. */
+async function findPendingPublications(
+  ids: JORFReference[]
+): Promise<JORFSearchPublication[]> {
+  if (ids.length === 0) return [];
+  return await Publication.find(
+    { id: { $in: ids } },
+    { _id: 0, __v: 0, normalizedTitle: 0, normalizedTitleWords: 0 }
+  ).lean<JORFSearchPublication[]>();
+}
 
 export const triggerPendingNotifications = async (
   session: ISession
@@ -118,8 +130,9 @@ export const triggerPendingNotifications = async (
     // the refs that failed, so one failure keeps the whole pile for later and
     // skips the refs not fetched yet.
     const failedReferences: JORFReference[] = [];
-    await Promise.all(
-      uniqueReferences.map((ref) =>
+    const [candidateJORFPublications] = await Promise.all([
+      findPendingPublications(source_id_publications),
+      ...uniqueReferences.map((ref) =>
         limit(async () => {
           if (failedReferences.length > 0) return;
           const res = await callJORFSearchReference(
@@ -134,31 +147,32 @@ export const triggerPendingNotifications = async (
           itemsOut.set(ref, res);
         })
       )
-    );
+    ]);
 
     if (failedReferences.length > 0) {
       await session.sendMessage(PENDING_KEPT_TEXT);
       return;
     }
 
-    const candidateJORFPublications: JORFSearchPublication[] =
-      await Publication.find({ id: { $in: source_id_publications } });
-
     const itemsOf = (refs: Iterable<JORFReference>): JORFSearchItem[] =>
       [...new Set(refs)].flatMap((ref) => itemsOut.get(ref) ?? []);
 
     const candidateJORFSearchItems = itemsOf(source_id_items);
 
-    const failedHandlers = await notifyAllFollows(
-      candidateJORFSearchItems,
-      candidateJORFPublications,
-      [session.messageApp],
-      session.extractMessageAppsOptions(),
-      // Immediate re-engagement trigger: window clock is now. (forceWHMessages
-      // below skips the window check anyway, but the param is required.)
-      new Date(),
-      [session.user._id],
-      true
+    const userId = session.user._id;
+    // The user is waiting: their sends must not queue behind a scheduled run.
+    const failedHandlers = await withOwnDispatchLimits(() =>
+      notifyAllFollows(
+        candidateJORFSearchItems,
+        candidateJORFPublications,
+        [session.messageApp],
+        session.extractMessageAppsOptions(),
+        // Immediate re-engagement trigger: window clock is now. (forceWHMessages
+        // below skips the window check anyway, but the param is required.)
+        new Date(),
+        [userId],
+        true
+      )
     );
 
     const retroactiveDeliveries = [
@@ -177,15 +191,17 @@ export const triggerPendingNotifications = async (
       if (batch.refs.size === 0) continue;
       const now = new Date();
       try {
-        await notify(
-          itemsOf(batch.refs),
-          [session.messageApp],
-          session.extractMessageAppsOptions(),
-          now,
-          [session.user._id],
-          true,
-          now,
-          { keys: batch.keys }
+        await withOwnDispatchLimits(() =>
+          notify(
+            itemsOf(batch.refs),
+            [session.messageApp],
+            session.extractMessageAppsOptions(),
+            now,
+            [userId],
+            true,
+            now,
+            { keys: batch.keys }
+          )
         );
       } catch (error) {
         failedHandlers.push(name);

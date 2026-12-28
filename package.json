@@ -15,6 +15,7 @@
     "start-si:prod": "node dist/apps/signalApp.js",
     "debug:notify": "tsx scripts/testDebugNotification.ts",
     "debug:notify:prod": "node dist/scripts/testDebugNotification.js",
+    "sync-indexes": "tsx scripts/syncIndexes.ts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "security:audit": "npm audit --omit=dev --audit-level=high",

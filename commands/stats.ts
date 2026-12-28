@@ -24,74 +24,71 @@ interface StatsResult {
 
 let cachedStats: StatsResult | null = null;
 let cachedAt = 0;
+let pendingRecount: Promise<StatsResult> | null = null;
 
 // Clears the in-process stats cache. Exposed so callers (and tests) can force a
 // fresh reccount instead of serving a stale snapshot.
 export function resetStatsCache(): void {
   cachedStats = null;
   cachedAt = 0;
+  pendingRecount = null;
 }
 
+/**
+ * Stats at most {@link STATS_REFRESH_RATE} old. Callers arriving while a
+ * recount runs share it.
+ */
 export async function getCachedStats(): Promise<StatsResult> {
-  const now = Date.now();
-  if (cachedStats !== null && now - cachedAt < STATS_REFRESH_RATE) {
+  if (cachedStats !== null && Date.now() - cachedAt < STATS_REFRESH_RATE) {
     return cachedStats;
   }
+  if (pendingRecount === null) {
+    const recount = countStats().finally(() => {
+      if (pendingRecount === recount) pendingRecount = null;
+    });
+    pendingRecount = recount;
+  }
+  return pendingRecount;
+}
 
-  const [organisations, people, users, names, texts] = await Promise.all([
-    Organisation.countDocuments().exec(),
-    People.countDocuments().exec(),
-    User.aggregate<{ _id: string; count: number }>([
+async function countStats(): Promise<StatsResult> {
+  const startedAt = Date.now();
+
+  const [organisations, people, usersByApp] = await Promise.all([
+    Organisation.estimatedDocumentCount().exec(),
+    People.estimatedDocumentCount().exec(),
+    // Per app: users, followed names and followed text alerts (sums of the
+    // followedNames and followedMeta array lengths).
+    User.aggregate<{
+      _id: string;
+      count: number;
+      names: number;
+      texts: number;
+    }>([
       {
         $group: {
           _id: "$messageApp",
-          count: { $sum: 1 }
-        }
-      }
-    ]),
-    // Total number of followed names across all users (sum of followedNames array lengths)
-    User.aggregate<{ _id: null; total: number }>([
-      {
-        $project: {
-          n: { $size: { $ifNull: ["$followedNames", []] } }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          total: { $sum: "$n" }
-        }
-      }
-    ]),
-    // Total number of followed meta across all users (sum of followedMeta array lengths)
-    User.aggregate<{ _id: null; total: number }>([
-      {
-        $project: {
-          n: { $size: { $ifNull: ["$followedMeta", []] } }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          total: { $sum: "$n" }
+          count: { $sum: 1 },
+          names: { $sum: { $size: { $ifNull: ["$followedNames", []] } } },
+          texts: { $sum: { $size: { $ifNull: ["$followedMeta", []] } } }
         }
       }
     ])
   ]);
 
-  cachedAt = now;
   const updatedStats: StatsResult = {
     organisations,
     people,
-    names: names[0].total,
-    texts: texts[0].total,
+    names: usersByApp.reduce((sum, { names }) => sum + names, 0),
+    texts: usersByApp.reduce((sum, { texts }) => sum + texts, 0),
     users: {
-      total: users.reduce((sum, { count }) => sum + (count || 0), 0),
-      apps: Object.fromEntries(users.map(({ _id, count }) => [_id, count]))
+      total: usersByApp.reduce((sum, { count }) => sum + (count || 0), 0),
+      apps: Object.fromEntries(usersByApp.map(({ _id, count }) => [_id, count]))
     }
   } as StatsResult; // ESLInt doesn't detect the field existence;
 
   cachedStats = updatedStats;
+  cachedAt = startedAt;
   return updatedStats;
 }
 

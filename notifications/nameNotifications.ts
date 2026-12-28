@@ -34,15 +34,13 @@ export async function updateFollowedNamesToFollowedPeople(
   userId: Types.ObjectId,
   updatedRecordsMapKeys: string[],
   peopleIdByFollowedNameMap: Map<string, Types.ObjectId>,
-  userFollowingNames: Pick<IUser, "_id" | "followedPeople">[],
+  usersById: Map<string, Pick<IUser, "_id" | "followedPeople">>,
   coverageCursor: Date,
   errorLogSuffix: string,
   messageApp: MessageApp,
   source: "direct" | "pending"
 ): Promise<void> {
-  const user = userFollowingNames.find(
-    (u) => u._id.toString() === userId.toString()
-  );
+  const user = usersById.get(userId.toString());
   if (user === undefined) return;
 
   const peopleIdFollowedByUserStr = user.followedPeople.map((f) =>
@@ -118,20 +116,6 @@ export async function notifyNameMentionUpdates(
     dbFilters = { ...dbFilters, _id: { $in: userIds } };
   }
 
-  const userFollowingNames = await User.find(dbFilters, {
-    _id: 1,
-    messageApp: 1,
-    chatId: 1,
-    roomId: 1,
-    followedNames: 1,
-    followedPeople: { peopleId: 1, lastUpdate: 1 },
-    schemaVersion: 1,
-    status: 1,
-    waitingReengagement: 1,
-    lastEngagementAt: 1
-  }).lean();
-  if (userFollowingNames.length === 0) return;
-
   const nameMaps = updatedRecords.reduce(
     (acc, item: JORFSearchItem) => {
       const nomPrenom = cleanPeopleName(`${item.nom} ${item.prenom}`);
@@ -154,25 +138,80 @@ export async function notifyNameMentionUpdates(
     }
   );
 
-  const userUpdateTasks: NotificationTask<string>[] = [];
+  // Records mentioning a followed name, by the name as the user stored it.
+  const mentionsByFollowedName = new Map<string, JORFSearchItem[] | null>();
+  const mentionsOf = (followedName: string): JORFSearchItem[] | null => {
+    let mentions = mentionsByFollowedName.get(followedName);
+    if (mentions === undefined) {
+      const cleanFollowedName = cleanPeopleName(followedName);
+      const found =
+        nameMaps.prenomNomMap.get(cleanFollowedName) ??
+        nameMaps.nomPrenomMap.get(cleanFollowedName);
+      mentions = found === undefined || found.length === 0 ? null : found;
+      mentionsByFollowedName.set(followedName, mentions);
+    }
+    return mentions;
+  };
 
-  const peopleIdByFollowedNameMap = new Map<string, Types.ObjectId>();
+  // Only the followed names are loaded for every candidate; the other fields
+  // are loaded for the users with at least one mentioned name.
+  const candidates = await User.find(dbFilters, {
+    _id: 1,
+    followedNames: 1
+  }).lean();
+  const mentionedUserIds = candidates
+    .filter((u) => u.followedNames.some((name) => mentionsOf(name) !== null))
+    .map((u) => u._id);
+  if (mentionedUserIds.length === 0) return;
+
+  const userFollowingNames = await User.find(
+    { ...dbFilters, _id: { $in: mentionedUserIds } },
+    {
+      _id: 1,
+      messageApp: 1,
+      chatId: 1,
+      roomId: 1,
+      followedNames: 1,
+      followedPeople: { peopleId: 1, lastUpdate: 1 },
+      schemaVersion: 1,
+      status: 1,
+      waitingReengagement: 1,
+      lastEngagementAt: 1
+    }
+  ).lean();
+  if (userFollowingNames.length === 0) return;
+
+  const usersById = new Map(
+    userFollowingNames.map((u) => [u._id.toString(), u])
+  );
+
+  // A followed name converts to the person its first mention names.
+  const firstMentionByName = new Map<string, JORFSearchItem>();
+  for (const user of userFollowingNames) {
+    for (const name of user.followedNames) {
+      const mentions = mentionsOf(name);
+      if (mentions !== null) firstMentionByName.set(name, mentions[0]);
+    }
+  }
+  const mentionedNames = [...firstMentionByName.keys()];
+  const mentionedPeople = await People.findOrCreateMany(
+    [...firstMentionByName.values()].map((first) => ({
+      nom: first.nom,
+      prenom: first.prenom
+    }))
+  );
+  const peopleIdByFollowedNameMap = new Map<string, Types.ObjectId>(
+    mentionedNames.map((name, i) => [name, mentionedPeople[i]._id])
+  );
+
+  const userUpdateTasks: NotificationTask<string>[] = [];
 
   for (const user of userFollowingNames) {
     const newUserTagsUpdates = new Map<string, JORFSearchItem[]>();
 
     for (const followedName of user.followedNames) {
-      const cleanFollowedName = cleanPeopleName(followedName);
-      const mentions =
-        nameMaps.prenomNomMap.get(cleanFollowedName) ??
-        nameMaps.nomPrenomMap.get(cleanFollowedName);
-      if (mentions === undefined || mentions.length === 0) continue;
-
-      const people = await People.findOrCreate({
-        nom: mentions[0].nom,
-        prenom: mentions[0].prenom
-      });
-      peopleIdByFollowedNameMap.set(followedName, people._id);
+      const mentions = mentionsOf(followedName);
+      if (mentions === null) continue;
       newUserTagsUpdates.set(followedName, mentions);
     }
 
@@ -296,7 +335,7 @@ export async function notifyNameMentionUpdates(
         task.userId,
         [...task.updatedRecordsMap.keys()],
         peopleIdByFollowedNameMap,
-        userFollowingNames,
+        usersById,
         coverageCursor,
         "after storing pending name update notifications",
         task.userInfo.messageApp,
@@ -319,7 +358,7 @@ export async function notifyNameMentionUpdates(
         task.userId,
         [...task.updatedRecordsMap.keys()],
         peopleIdByFollowedNameMap,
-        userFollowingNames,
+        usersById,
         coverageCursor,
         "after sending name update notifications",
         task.userInfo.messageApp,

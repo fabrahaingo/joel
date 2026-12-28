@@ -165,3 +165,29 @@ describe("logWarningForApps", () => {
     expect(postSpy).not.toHaveBeenCalled();
   });
 });
+
+describe("alert burst", () => {
+  it("posts the first alert at once and spaces the queued ones", async () => {
+    vi.useFakeTimers();
+    try {
+      // Let any post left by earlier tests settle and its spacing lapse.
+      await vi.advanceTimersByTimeAsync(5_000);
+      vi.clearAllMocks();
+
+      await logError("Telegram", "first");
+      await logError("Telegram", "second");
+      await logError("Telegram", "third");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTexts()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sentTexts()).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sentTexts()).toHaveLength(3);
+      expect(sentTexts()[2]).toContain("third");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

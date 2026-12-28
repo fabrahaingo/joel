@@ -5,6 +5,7 @@ import { MessageApp } from "../types.ts";
 import { ExternalMessageOptions, sendMessage } from "../entities/Session.ts";
 import umami from "../utils/umami.ts";
 import { loadAllMessageApps } from "../utils/loadAllMessageApps.ts";
+import { flushDebugLogs } from "../utils/debugLogger.ts";
 
 export interface BroadcastMessageOptions {
   messageApps?: MessageApp[];
@@ -91,9 +92,12 @@ https://www.joel-officiel.fr/\\split
       `Broadcast completed: ${String(result.succeeded)}/${String(result.attempted)} deliveries succeeded.`
     );
     umami.log({ event: "/message-sent-broadcast" });
+    // Analytics events and debug alerts are sent in the background.
+    await Promise.all([umami.flush(), flushDebugLogs()]);
     process.exit(result.failed === 0 ? 0 : 2);
   } catch (error) {
     console.error("Broadcast failed:", error);
+    await Promise.all([umami.flush(), flushDebugLogs()]);
     process.exit(1);
   }
 })();

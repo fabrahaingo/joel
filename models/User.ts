@@ -672,6 +672,68 @@ UserSchema.method(
   }
 );
 
+export interface UserFollowsToRemove {
+  peopleIds?: Types.ObjectId[];
+  names?: string[];
+  alertStrings?: string[];
+  wikidataIds?: WikidataId[];
+  functionTags?: FunctionTags[];
+}
+
+/**
+ * Removes several follows of `user` in one update, matching each kind the way
+ * the single-item `removeFollowed*` methods do (names and alert strings
+ * case-insensitively), and updates the in-memory document from the result.
+ */
+export async function removeUserFollows(
+  user: IUser,
+  follows: UserFollowsToRemove
+): Promise<void> {
+  const User = user.constructor as UserModel;
+  const exactly = (value: string) => new RegExp(`^${escapeRegex(value)}$`, "i");
+
+  const peopleIds = follows.peopleIds ?? [];
+  const names = (follows.names ?? []).map(cleanPeopleName);
+  const alertStrings = (follows.alertStrings ?? []).map((a) => a.trim());
+  const wikidataIds = follows.wikidataIds ?? [];
+  const functionTags = follows.functionTags ?? [];
+
+  const $pull: Record<string, unknown> = {};
+  if (peopleIds.length > 0)
+    $pull.followedPeople = { peopleId: { $in: peopleIds } };
+  if (names.length > 0) $pull.followedNames = { $in: names.map(exactly) };
+  if (alertStrings.length > 0)
+    $pull.followedMeta = { alertString: { $in: alertStrings.map(exactly) } };
+  if (wikidataIds.length > 0)
+    $pull.followedOrganisations = { wikidataId: { $in: wikidataIds } };
+  if (functionTags.length > 0)
+    $pull.followedFunctions = { functionTag: { $in: functionTags } };
+  if (Object.keys($pull).length === 0) return;
+
+  // The in-memory lists take the stored result, so they hold exactly what the
+  // $pull left (a legacy follow it did not match stays in both).
+  const stored = await User.findOneAndUpdate(
+    { _id: user._id },
+    { $pull },
+    {
+      returnDocument: "after",
+      projection: {
+        followedPeople: 1,
+        followedNames: 1,
+        followedMeta: 1,
+        followedOrganisations: 1,
+        followedFunctions: 1
+      }
+    }
+  ).lean();
+  if (stored == null) return;
+  user.followedPeople = stored.followedPeople;
+  user.followedNames = stored.followedNames;
+  user.followedMeta = stored.followedMeta;
+  user.followedOrganisations = stored.followedOrganisations;
+  user.followedFunctions = stored.followedFunctions;
+}
+
 UserSchema.static(
   "insertPendingNotifications",
   async function insertPendingNotifications(

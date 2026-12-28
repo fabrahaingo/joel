@@ -542,7 +542,7 @@ function buildPublicationPreview(
   };
 }
 
-async function searchRecentPublicationsByKeywords(
+export async function searchRecentPublicationsByKeywords(
   messageApp: MessageApp,
   query: string,
   startDate: Date
@@ -557,7 +557,7 @@ async function searchRecentPublicationsByKeywords(
       };
     }
 
-    const strictPublications = await Publication.find(filter, {
+    const projection = {
       title: 1,
       id: 1,
       date: 1,
@@ -565,44 +565,51 @@ async function searchRecentPublicationsByKeywords(
       normalizedTitle: 1,
       normalizedTitleWords: 1,
       _id: 0
-    })
-      .sort({ date_obj: -1 })
-      // Fetch one extra record to know if there are more than the user-facing cap.
-      .limit(TEXT_RESULT_COLLECT_LIMIT)
-      .maxTimeMS(30000)
-      .lean();
-
-    const publicationsMap = new Map<string, PublicationPreview>();
-    let fuzzyCandidateLimitReached = false;
-    for (const publication of strictPublications) {
-      const preview = buildPublicationPreview(publication);
-      publicationsMap.set(preview.id, preview);
-    }
-
+    };
     const fuzzyCandidateLimit = Math.min(
       TEXT_RESULT_SEARCH_LIMIT * TEXT_FUZZY_CANDIDATE_MULTIPLIER,
       TEXT_FUZZY_CANDIDATE_MAX
     );
-    const broadCandidates = await Publication.find(
-      {
-        date_obj: { $gte: startDate },
-        normalizedTitleWords: { $in: plan.keywords }
-      },
-      {
-        title: 1,
-        id: 1,
-        date: 1,
-        date_obj: 1,
-        normalizedTitle: 1,
-        normalizedTitleWords: 1,
-        _id: 0
-      }
-    )
-      .sort({ date_obj: -1 })
-      .limit(fuzzyCandidateLimit)
-      .maxTimeMS(30000)
-      .lean();
-    fuzzyCandidateLimitReached = broadCandidates.length === fuzzyCandidateLimit;
+
+    // With a single keyword, the broad `$in` matches the same documents as the
+    // strict `$all`, in the same date order. Its candidates outside the strict
+    // results are then all at or before the oldest strict result, which the
+    // collect loop below discards, so the query is skipped.
+    const [strictPublications, broadCandidates] = await Promise.all([
+      Publication.find(filter, projection)
+        .sort({ date_obj: -1 })
+        // Fetch one extra record to know if there are more than the user-facing cap.
+        .limit(TEXT_RESULT_COLLECT_LIMIT)
+        .maxTimeMS(30000)
+        .lean(),
+      plan.keywords.length === 1
+        ? []
+        : Publication.find(
+            {
+              date_obj: { $gte: startDate },
+              normalizedTitleWords: { $in: plan.keywords }
+            },
+            projection
+          )
+            .sort({ date_obj: -1 })
+            .limit(fuzzyCandidateLimit)
+            .maxTimeMS(30000)
+            .lean()
+    ]);
+
+    const publicationsMap = new Map<string, PublicationPreview>();
+    let oldestCollectedTimestamp = Infinity;
+    for (const publication of strictPublications) {
+      const preview = buildPublicationPreview(publication);
+      publicationsMap.set(preview.id, preview);
+      oldestCollectedTimestamp = Math.min(
+        oldestCollectedTimestamp,
+        preview.date_obj.getTime()
+      );
+    }
+
+    const fuzzyCandidateLimitReached =
+      broadCandidates.length === fuzzyCandidateLimit;
 
     for (const publication of broadCandidates) {
       if (publicationsMap.has(publication.id)) continue;
@@ -620,18 +627,18 @@ async function searchRecentPublicationsByKeywords(
         continue;
       }
 
-      if (publicationsMap.size >= TEXT_RESULT_COLLECT_LIMIT) {
-        const oldestCollectedTimestamp = Math.min(
-          ...Array.from(publicationsMap.values(), (result) =>
-            result.date_obj.getTime()
-          )
-        );
-        if (preview.date_obj.getTime() <= oldestCollectedTimestamp) {
-          break;
-        }
+      if (
+        publicationsMap.size >= TEXT_RESULT_COLLECT_LIMIT &&
+        preview.date_obj.getTime() <= oldestCollectedTimestamp
+      ) {
+        break;
       }
 
       publicationsMap.set(preview.id, preview);
+      oldestCollectedTimestamp = Math.min(
+        oldestCollectedTimestamp,
+        preview.date_obj.getTime()
+      );
     }
 
     const collectedPublications = Array.from(publicationsMap.values()).sort(

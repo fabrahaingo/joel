@@ -14,6 +14,11 @@ import axios, { AxiosError, isAxiosError } from "axios";
 import { Keyboard, KEYBOARD_KEYS } from "./Keyboard.ts";
 import { logError } from "../utils/debugLogger.ts";
 import pLimit from "p-limit";
+import {
+  chatThrottleKey,
+  markSent,
+  waitForChatSlot
+} from "../utils/chatThrottle.ts";
 
 export const TELEGRAM_MESSAGE_CHAR_LIMIT = 3000;
 export const TELEGRAM_COOL_DOWN_DELAY_SECONDS = 1; // 1 message per second for the same user
@@ -173,9 +178,13 @@ export async function sendTelegramMessage(
   const mArr = splitText(message, TELEGRAM_MESSAGE_CHAR_LIMIT);
 
   const chatIdTg = parseInt(chatId);
+  const throttleKey = chatThrottleKey("Telegram", chatId);
+  const spacingMs = TELEGRAM_COOL_DOWN_DELAY_SECONDS * 1000;
   let i = 0;
   try {
     for (; i < mArr.length; i++) {
+      // prevent hitting the Telegram per-chat rate limit
+      await waitForChatSlot(throttleKey, spacingMs);
       const payload: Record<string, unknown> = {
         chat_id: chatIdTg,
         text: mArr[i],
@@ -195,16 +204,12 @@ export async function sendTelegramMessage(
         `https://api.telegram.org/bot${botToken}/sendMessage`,
         payload
       );
-      await umamiLogger({
+      markSent(throttleKey, spacingMs);
+      umami.log({
         event: "/message-sent",
         messageApp: "Telegram",
         hasAccount: options.hasAccount
       });
-
-      // prevent hitting the Telegram API rate limit
-      await new Promise((resolve) =>
-        setTimeout(resolve, TELEGRAM_COOL_DOWN_DELAY_SECONDS * 1000)
-      );
     }
   } catch (err) {
     const retryFunction = async (nextRetryNumber: number): Promise<boolean> => {

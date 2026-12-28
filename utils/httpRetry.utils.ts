@@ -10,6 +10,15 @@ export const BASE_RETRY_DELAY_MS = 1000;
 export const REQUEST_TIMEOUT_MS = 10_000;
 
 /**
+ * Budget for a request a user is waiting on in a chat: 2 attempts of at most
+ * 10 s with a 1 s pause, about 21 s in the worst case. Each attempt gets the
+ * full REQUEST_TIMEOUT_MS: JORFSearch can take several seconds to serve a long
+ * history, and a timed-out lookup is reported to the outage tracker.
+ */
+export const INTERACTIVE_RETRY_MAX = 1;
+export const INTERACTIVE_REQUEST_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
+
+/**
  * A fault the upstream is expected to recover from on its own, whatever status
  * line carried it. Statuses alone cannot express this: a 4xx normally means
  * "do not try again", yet some upstreams answer a throttled or half-broken

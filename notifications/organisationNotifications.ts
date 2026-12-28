@@ -146,10 +146,10 @@ export async function notifyOrganisationsUpdates(
   updatedRecordsWithOrgsInDb.forEach((item) => {
     item.organisations.forEach(({ wikidata_id }) => {
       if (wikidata_id != undefined) {
-        updatedOrganisationsbyIdMap.set(
-          wikidata_id,
-          (updatedOrganisationsbyIdMap.get(wikidata_id) ?? []).concat([item])
-        );
+        const list = updatedOrganisationsbyIdMap.get(wikidata_id);
+        if (list === undefined)
+          updatedOrganisationsbyIdMap.set(wikidata_id, [item]);
+        else list.push(item);
       }
     });
   });

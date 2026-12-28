@@ -13,6 +13,7 @@ import User from "../models/User.ts";
 import { IUser } from "../types.ts";
 import { KEYBOARD_KEYS } from "../entities/Keyboard.ts";
 import {
+  flushDebugLogs,
   logError,
   logTelegramDebugStatus,
   logWarning
@@ -323,6 +324,8 @@ await (async function () {
         // Stop starting new work
         client.stop(); // sets stopSyncing=true (not async)
         healthServer?.close();
+        // Deliver the analytics events and alerts still in flight.
+        await Promise.all([umami.flush(), flushDebugLogs()]);
 
         // Close DB cleanly
         await mongodbDisconnect();

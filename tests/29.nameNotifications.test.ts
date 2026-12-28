@@ -280,7 +280,7 @@ describe("updateFollowedNamesToFollowedPeople", () => {
         new mongoose.Types.ObjectId(),
         ["Jean Dupont"],
         new Map(),
-        [],
+        new Map(),
         new Date(),
         "suffix",
         "Telegram",

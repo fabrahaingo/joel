@@ -8,7 +8,7 @@ import { JORFSEARCH_UNAVAILABLE_TEXT } from "../utils/jorfSearchHealth.ts";
 import { IPeople, ISession } from "../types.ts";
 import { Types } from "mongoose";
 import User from "../models/User.ts";
-import People from "../models/People.ts";
+import People, { PEOPLE_NAME_COLLATION } from "../models/People.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import {
   containsNumber,
@@ -39,6 +39,19 @@ const isPersonAlreadyFollowed = (
     return followedPerson.peopleId.toString() === person._id.toString();
   });
 };
+
+/**
+ * People lookup for the search and follow commands. Cached, so the follow-up
+ * buttons (Suivre, Historique complet) reuse the search's answer.
+ */
+const searchPeopleOnJORF = (
+  session: ISession,
+  peopleName: string
+): Promise<JORFSearchItem[] | null> =>
+  callJORFSearchPeople(peopleName, session.messageApp, {
+    ...keepTypingWhileRetrying(session),
+    cache: true
+  });
 
 const SEARCH_PROMPT_TEXT = `Entrez le nom de la personne à rechercher, ou la référence du texte à parcourir.\\split
 Exemples:
@@ -163,12 +176,7 @@ export async function searchPersonHistory(
     const personName = message.split(" ").slice(1).join(" ");
 
     let JORFRes_data: JORFSearchItem[] | null = [];
-    if (!noSearch)
-      JORFRes_data = await callJORFSearchPeople(
-        personName,
-        session.messageApp,
-        keepTypingWhileRetrying(session)
-      );
+    if (!noSearch) JORFRes_data = await searchPeopleOnJORF(session, personName);
     const nbRecords = JORFRes_data?.length ?? 0;
 
     if (nbRecords == 0 || JORFRes_data == null) {
@@ -236,17 +244,19 @@ export async function searchPersonHistory(
         { forceNoKeyboard: true }
       );
     }
-    let numberFollowers: number | undefined;
-
+    // Case-insensitive, like People.findOrCreate.
     peopleFromDB ??= await People.findOne({
       nom: JORFRes_data[0].nom,
       prenom: JORFRes_data[0].prenom
-    });
-    if (peopleFromDB != null) {
-      numberFollowers = await User.countDocuments({
-        followedPeople: { $elemMatch: { peopleId: peopleFromDB._id } }
-      });
-    }
+    })
+      .collation(PEOPLE_NAME_COLLATION)
+      .lean();
+    const numberFollowers =
+      peopleFromDB == null
+        ? undefined
+        : await User.countDocuments({
+            followedPeople: { $elemMatch: { peopleId: peopleFromDB._id } }
+          });
 
     let text = "";
     if (historyType === "latest") {
@@ -268,23 +278,10 @@ export async function searchPersonHistory(
       );
     }
 
-    // Check if the user has an account and follows the person
-    let isUserFollowingPerson: boolean | null;
-    if (session.user == null) {
-      isUserFollowingPerson = false;
-    } else {
-      const people: IPeople | null = await People.findOne({
-        nom: JORFRes_data[0].nom,
-        prenom: JORFRes_data[0].prenom
-      })
-        .collation({ locale: "fr", strength: 2 }) // case-insensitive, no regex
-        .lean();
-
-      isUserFollowingPerson = !(
-        people === null ||
-        !isPersonAlreadyFollowed(people, session.user.followedPeople)
-      );
-    }
+    const isUserFollowingPerson =
+      session.user != null &&
+      peopleFromDB != null &&
+      isPersonAlreadyFollowed(peopleFromDB, session.user.followedPeople);
 
     if (nbRecords > 2 || !isUserFollowingPerson) {
       if (historyType === "latest" && nbRecords > 2) {
@@ -376,11 +373,7 @@ export const followCommand = async (
 
     const personName = msgSplit.slice(1).join(" ");
 
-    const JORFRes = await callJORFSearchPeople(
-      personName,
-      session.messageApp,
-      keepTypingWhileRetrying(session)
-    );
+    const JORFRes = await searchPeopleOnJORF(session, personName);
     if (JORFRes == null || JORFRes.length == 0) {
       // redirect to manual follow
       await searchPersonHistory(
@@ -440,11 +433,7 @@ export const manualFollowCommand = async (
   const prenomNom = personNameSplit.join(" ");
   const nomPrenom = `${personNameSplit.slice(1).join(" ")} ${personNameSplit[0]}`;
 
-  const JORFResult = await callJORFSearchPeople(
-    prenomNom,
-    session.messageApp,
-    keepTypingWhileRetrying(session)
-  );
+  const JORFResult = await searchPeopleOnJORF(session, prenomNom);
   if (JORFResult == null) {
     await session.sendMessage(JORFSEARCH_UNAVAILABLE_TEXT);
     return;
@@ -504,11 +493,7 @@ async function resolvePeopleBatchEntry(
     return { kind: "invalid", input };
 
   const prenomNom = nameSplit.join(" ");
-  const JORFRes = await callJORFSearchPeople(
-    prenomNom,
-    session.messageApp,
-    keepTypingWhileRetrying(session)
-  );
+  const JORFRes = await searchPeopleOnJORF(session, prenomNom);
   if (JORFRes == null) return { kind: "unavailable", input };
 
   if (JORFRes.length === 0) {
@@ -526,7 +511,7 @@ async function resolvePeopleBatchEntry(
   let alreadyFollowed = false;
   if (session.user != null) {
     const people: IPeople | null = await People.findOne({ nom, prenom })
-      .collation({ locale: "fr", strength: 2 })
+      .collation(PEOPLE_NAME_COLLATION)
       .lean();
     alreadyFollowed =
       people != null &&

@@ -1,10 +1,11 @@
 import "dotenv/config";
+import umami from "../utils/umami.ts";
 
 import { SignalRestClient } from "../utils/signalRestClient.ts";
 import { mongodbConnect, mongodbDisconnect } from "../db.ts";
 import { SignalSession } from "../entities/SignalSession.ts";
 import { startDailyNotificationJobs } from "../notifications/notificationScheduler.ts";
-import { logError } from "../utils/debugLogger.ts";
+import { flushDebugLogs, logError } from "../utils/debugLogger.ts";
 import { handleIncomingMessage } from "../utils/messageWorkflow.ts";
 import { mongoProbe, startHealthServer } from "../utils/healthServer.ts";
 import { healthPort } from "../utils/healthProbe.ts";
@@ -45,6 +46,8 @@ await (async () => {
       try {
         signalCli.disconnect();
         healthServer?.close();
+        // Deliver the analytics events and alerts still in flight.
+        await Promise.all([umami.flush(), flushDebugLogs()]);
 
         // Close DB cleanly
         await mongodbDisconnect();
