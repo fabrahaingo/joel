@@ -1,3 +1,4 @@
+import pLimit from "p-limit";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import { ExternalMessageOptions } from "../entities/Session.ts";
 import People from "../models/People.ts";
@@ -36,6 +37,9 @@ const DEFAULT_MAX_DURATION_MS = 3 * 60 * 1000;
 // their 24h window is routed to the pending path rather than sent a free
 // message the send guard could still skip.
 const RETROACTIVE_WINDOW_HEADROOM_MS = 10 * 60 * 1000;
+
+// JORFSearch lookups in flight at once for one app's check.
+const LOOKUP_CONCURRENCY = 2;
 
 // The capped-rotation warning describes a standing configuration choice, so it
 // is repeated only when the lookups it calls for change, or after this delay.
@@ -207,13 +211,46 @@ interface EntityLookup {
   label: string;
 }
 
+interface PersonName {
+  nom: string;
+  prenom: string;
+}
+
+/**
+ * The People names and check states of a batch of refs, loaded in one query
+ * each. A ref missing from a map has no People document or no state yet.
+ */
+export interface PreloadedEntities {
+  people: Map<string, PersonName>;
+  states: Map<string, IRetroactiveCheck>;
+}
+
+async function preloadEntities(
+  kind: RetroactiveCheckKind,
+  refs: string[]
+): Promise<PreloadedEntities> {
+  const [people, states] = await Promise.all([
+    kind === "people"
+      ? People.find({ _id: { $in: refs } }, { nom: 1, prenom: 1 }).lean()
+      : Promise.resolve([]),
+    RetroactiveCheck.find({ kind, ref: { $in: refs } }).lean()
+  ]);
+  return {
+    people: new Map(
+      people.map((p) => [p._id.toString(), { nom: p.nom, prenom: p.prenom }])
+    ),
+    states: new Map(states.map((st) => [st.ref, st]))
+  };
+}
+
 async function lookupEntity(
   kind: RetroactiveCheckKind,
   ref: string,
-  app: MessageApp
+  app: MessageApp,
+  preloaded: PreloadedEntities
 ): Promise<EntityLookup | null> {
   if (kind === "people") {
-    const person = await People.findById(ref, { nom: 1, prenom: 1 }).lean();
+    const person = preloaded.people.get(ref);
     if (person == null) return null;
     const label = `${person.prenom} ${person.nom}`;
     const items = await callJORFSearchPeople(label, app);
@@ -234,19 +271,21 @@ export interface EntityCheck {
 
 /**
  * Checks one entity for `app`. Returns null when it could not be looked up, so
- * it stays due.
+ * it stays due. `preloaded` must hold the People name and the check state of
+ * `ref` when they exist.
  */
 export async function checkEntity(
   kind: RetroactiveCheckKind,
   ref: string,
   app: MessageApp,
   now: Date,
-  dailySourceIds: ReadonlySet<string>
+  dailySourceIds: ReadonlySet<string>,
+  preloaded: PreloadedEntities
 ): Promise<EntityCheck | null> {
-  const lookup = await lookupEntity(kind, ref, app);
+  const lookup = await lookupEntity(kind, ref, app, preloaded);
   if (lookup == null) return null;
 
-  const state = await RetroactiveCheck.findOne({ kind, ref }).lean();
+  const state = preloaded.states.get(ref) ?? null;
   if (state == null) {
     // First check ever: the whole history is the baseline, nothing is new.
     const commit = async () => {
@@ -342,34 +381,55 @@ async function runKind(
     );
   }
 
+  const due = await dueRefs(kind, app, refs, budget);
+  const preloaded = await preloadEntities(kind, due);
+
+  // Lookups start in `due` order. The first one refused, because JORFSearch is
+  // down (each remaining lookup would fail for nothing) or the duration budget
+  // is spent, stops every later one; lookups already in flight finish.
+  let stopped = false;
+  const limit = pLimit(LOOKUP_CONCURRENCY);
+  const results = await Promise.all(
+    due.map((ref) =>
+      limit(async () => {
+        if (stopped) return null;
+        if (!jorfSearchHealth.isHealthy()) {
+          stopped = true;
+          return null;
+        }
+        if (Date.now() >= deadline) {
+          stopped = true;
+          summary.outOfTime = true;
+          return null;
+        }
+        const result = await checkEntity(
+          kind,
+          ref,
+          app,
+          new Date(),
+          dailySourceIds,
+          preloaded
+        );
+        if (result?.records.length === 0) await result.commit();
+        return result;
+      })
+    )
+  );
+
   const found: JORFSearchItem[] = [];
   const keys = new Set<string>();
   const pendingCommits: (() => Promise<void>)[] = [];
-  for (const ref of await dueRefs(kind, app, refs, budget)) {
-    // An outage would cost each remaining lookup a failed request for nothing.
-    if (!jorfSearchHealth.isHealthy()) break;
-    if (Date.now() >= deadline) {
-      summary.outOfTime = true;
-      break;
-    }
-    const result = await checkEntity(
-      kind,
-      ref,
-      app,
-      new Date(),
-      dailySourceIds
-    );
-    if (result == null) continue;
+  due.forEach((ref, i) => {
+    const result = results[i];
+    if (result == null) return;
     summary.checked++;
     if (result.vanished != null) summary.vanished.push(result.vanished);
     if (result.records.length > 0) {
       found.push(...result.records);
       keys.add(ref);
       pendingCommits.push(result.commit);
-    } else {
-      await result.commit();
     }
-  }
+  });
 
   const records = dedupeRecords(found);
   summary.records = records.length;
