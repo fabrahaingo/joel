@@ -14,9 +14,10 @@ import {
   timeDaysBetweenDates
 } from "../utils/date.utils.ts";
 import {
-  fuzzyIncludesNormalized,
+  fuzzyIncludesPrepared,
   getSplitTextMessageSize,
-  normalizeFrenchText
+  normalizeFrenchText,
+  prepareFuzzyMatchText
 } from "../utils/text.utils.ts";
 import {
   NotificationTask,
@@ -31,6 +32,12 @@ import {
 } from "../entities/WhatsAppSession.ts";
 
 const DEFAULT_GROUP_SEPARATOR = "\n====================\n\n";
+
+const ALERT_MATCH_YIELD_EVERY = 200;
+const USER_TASK_YIELD_EVERY = 500;
+
+const yieldToEventLoop = () =>
+  new Promise<void>((resolve) => setImmediate(resolve));
 
 export async function notifyAlertStringUpdates(
   metaRecords: JORFSearchPublication[],
@@ -79,54 +86,58 @@ export async function notifyAlertStringUpdates(
 
   const userUpdateTasks: NotificationTask<string, JORFSearchPublication>[] = [];
 
-  // Normalized once per run: matching is users × alerts × records, and many
-  // users share the same alert strings.
-  const normalizedRecords = metaRecords.map((record) => {
+  // Matching is distinct alerts × records, computed once per alert string and
+  // shared by every user following it. Each record is prepared once per run.
+  const preparedRecords = metaRecords.map((record) => {
     const normalizedTitle = normalizeFrenchText(record.title);
     return {
       record,
-      normalizedTitle,
-      titleWords: normalizedTitle.split(" ").filter(Boolean)
+      title: prepareFuzzyMatchText(normalizedTitle),
+      publicationTime: record.date ? new Date(record.date).getTime() : null
     };
   });
-  const normalizedAlerts = new Map<
-    string,
-    { normalized: string; words: string[] }
-  >();
-  const getNormalizedAlert = (alertString: string) => {
-    let entry = normalizedAlerts.get(alertString);
-    if (entry === undefined) {
-      const normalized = normalizeFrenchText(alertString);
-      entry = { normalized, words: normalized.split(" ").filter(Boolean) };
-      normalizedAlerts.set(alertString, entry);
-    }
-    return entry;
-  };
 
+  const matchesByAlert = new Map<string, number[]>();
   for (const user of usersFollowingAlerts) {
+    for (const follow of user.followedMeta) {
+      if (follow.alertString) matchesByAlert.set(follow.alertString, []);
+    }
+  }
+
+  let alertsMatched = 0;
+  for (const [alertString, matchedRecordIdx] of matchesByAlert) {
+    const alert = prepareFuzzyMatchText(normalizeFrenchText(alertString));
+    preparedRecords.forEach((entry, idx) => {
+      if (fuzzyIncludesPrepared(entry.title, alert)) matchedRecordIdx.push(idx);
+    });
+    // The bot shares this event loop: let it answer between batches.
+    if (++alertsMatched % ALERT_MATCH_YIELD_EVERY === 0)
+      await yieldToEventLoop();
+  }
+
+  let usersProcessed = 0;
+  for (const user of usersFollowingAlerts) {
+    if (++usersProcessed % USER_TASK_YIELD_EVERY === 0)
+      await yieldToEventLoop();
+
     const newAlertUpdates = new Map<string, JORFSearchPublication[]>();
 
     for (const follow of user.followedMeta) {
       if (!follow.alertString) continue;
-      const alert = getNormalizedAlert(follow.alertString);
-      const updatesForAlert = normalizedRecords
-        .filter((entry) =>
-          fuzzyIncludesNormalized(
-            entry.normalizedTitle,
-            alert.normalized,
-            entry.titleWords,
-            alert.words
-          )
-        )
-        .map((entry) => entry.record);
+      const matchedRecordIdx = matchesByAlert.get(follow.alertString) ?? [];
 
       const lastUpdate = follow.lastUpdate;
-      const dateFilteredUpdates = updatesForAlert.filter((record) => {
-        const publicationDate = record.date ? new Date(record.date) : null;
-        return publicationDate
-          ? publicationDate.getTime() > lastUpdate.getTime()
-          : true;
-      });
+      const dateFilteredUpdates: JORFSearchPublication[] = [];
+      for (const idx of matchedRecordIdx) {
+        const { record, publicationTime } = preparedRecords[idx];
+        // Undated records are always kept
+        if (
+          publicationTime === null ||
+          publicationTime > lastUpdate.getTime()
+        ) {
+          dateFilteredUpdates.push(record);
+        }
+      }
 
       if (dateFilteredUpdates.length > 0) {
         newAlertUpdates.set(follow.alertString, dateFilteredUpdates);

@@ -160,18 +160,16 @@ describe("Publication Model Test Suite", () => {
       await expect(Publication.create(samplePublication)).rejects.toThrow();
     });
 
-    it("should have indexes on normalizedTitle and compound { date_obj: -1, normalizedTitleWords: 1 }", async () => {
+    it("should declare only the _id, id and { normalizedTitleWords: 1, date_obj: -1 } indexes", async () => {
       const indexes = await Publication.collection.indexes();
-      const hasNormalizedTitleIndex = indexes.some(
-        (index) => index.key.normalizedTitle === 1
-      );
-      const hasNormalizedTitleWordsDateIndex = indexes.some(
-        (index) =>
-          index.key.date_obj === -1 && index.key.normalizedTitleWords === 1
-      );
+      // Serialized: key order matters for a compound index.
+      const keys = indexes.map((index) => JSON.stringify(index.key));
 
-      expect(hasNormalizedTitleIndex).toBe(true);
-      expect(hasNormalizedTitleWordsDateIndex).toBe(true);
+      expect(keys.sort()).toEqual(
+        [{ _id: 1 }, { id: 1 }, { normalizedTitleWords: 1, date_obj: -1 }]
+          .map((key) => JSON.stringify(key))
+          .sort()
+      );
     });
   });
 

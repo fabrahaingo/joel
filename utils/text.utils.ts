@@ -438,110 +438,123 @@ export function levenshteinDistance(
   return prevRow[cols - 1];
 }
 
+/**
+ * A normalized text with the derived structures fuzzy matching needs. Build it
+ * once with `prepareFuzzyMatchText` when the same text is matched many times.
+ */
+export interface FuzzyMatchText {
+  normalized: string;
+  words: string[];
+  // words[i] with a trailing plural "s"/"x" removed (words over 3 characters)
+  canonicalWords: string[];
+  canonicalWordSet: Set<string>;
+  // wordLengthPrefix[i] is the total length of words[0..i-1]
+  wordLengthPrefix: number[];
+}
+
+function canonicalizePlural(word: string): string {
+  return word.length > 3 && (word.endsWith("s") || word.endsWith("x"))
+    ? word.slice(0, -1)
+    : word;
+}
+
+export function prepareFuzzyMatchText(
+  normalized: string,
+  words: string[] = normalized.split(" ").filter(Boolean)
+): FuzzyMatchText {
+  const canonicalWords = words.map(canonicalizePlural);
+  const wordLengthPrefix = new Array<number>(words.length + 1);
+  wordLengthPrefix[0] = 0;
+  for (let i = 0; i < words.length; i++) {
+    wordLengthPrefix[i + 1] = wordLengthPrefix[i] + words[i].length;
+  }
+  return {
+    normalized,
+    words,
+    canonicalWords,
+    canonicalWordSet: new Set(canonicalWords),
+    wordLengthPrefix
+  };
+}
+
 export function fuzzyIncludesNormalized(
   normalizedHaystack: string,
   normalizedNeedle: string,
   haystackWords?: string[],
   needleWords?: string[]
 ): boolean {
-  // Early returns for edge cases
   if (normalizedNeedle.length === 0) return false;
   if (normalizedHaystack.length === 0) return false;
-
-  // Fast path: exact substring match
   if (normalizedHaystack.includes(normalizedNeedle)) return true;
 
-  const finalHaystackWords =
-    haystackWords ?? normalizedHaystack.split(" ").filter(Boolean);
-  const finalNeedleWords =
-    needleWords ?? normalizedNeedle.split(" ").filter(Boolean);
+  return fuzzyIncludesWords(
+    prepareFuzzyMatchText(normalizedHaystack, haystackWords),
+    prepareFuzzyMatchText(normalizedNeedle, needleWords)
+  );
+}
 
-  if (finalNeedleWords.length === 0) return false;
+/**
+ * Same result as `fuzzyIncludesNormalized` on the same normalized texts and
+ * word lists.
+ */
+export function fuzzyIncludesPrepared(
+  haystack: FuzzyMatchText,
+  needle: FuzzyMatchText
+): boolean {
+  if (needle.normalized.length === 0) return false;
+  if (haystack.normalized.length === 0) return false;
+  if (haystack.normalized.includes(needle.normalized)) return true;
 
-  // Early exit: if needle has more words than haystack, can't match
-  if (finalNeedleWords.length > finalHaystackWords.length) {
-    // Only try fuzzy match if lengths are close
-    if (finalNeedleWords.length > finalHaystackWords.length + 2) {
-      return false;
-    }
-  }
+  return fuzzyIncludesWords(haystack, needle);
+}
 
-  const canonicalizePlural = (word: string) =>
-    word.length > 3 && /[sx]$/.test(word) ? word.slice(0, -1) : word;
-  const wordsEqual = (a: string, b: string) =>
-    a === b || canonicalizePlural(a) === canonicalizePlural(b);
+// Word-level matching, once the exact substring fast path has failed. Two
+// words are equal when their plural-canonical forms are.
+function fuzzyIncludesWords(
+  haystack: FuzzyMatchText,
+  needle: FuzzyMatchText
+): boolean {
+  if (needle.words.length === 0) return false;
 
-  // Optimization: Create a Set of haystack words for faster lookup in ordered matching
-  const haystackWordSet = new Set(finalHaystackWords);
+  // Too many extra needle words for even a fuzzy match
+  if (needle.words.length > haystack.words.length + 2) return false;
 
   // Quick check: do all needle words exist in haystack (ignoring order)?
   let allWordsExist = true;
-  for (const needleWord of finalNeedleWords) {
-    let found = false;
-    if (haystackWordSet.has(needleWord)) {
-      found = true;
-    } else {
-      // Check with plural canonicalization
-      for (const haystackWord of finalHaystackWords) {
-        if (wordsEqual(haystackWord, needleWord)) {
-          found = true;
-          break;
-        }
-      }
-    }
-    if (!found) {
+  for (const needleWord of needle.canonicalWords) {
+    if (!haystack.canonicalWordSet.has(needleWord)) {
       allWordsExist = false;
       break;
     }
   }
 
-  // If not all words exist, skip expensive ordered matching
-  if (!allWordsExist) {
-    // Still try fuzzy match for typos
-    return tryFuzzyMatch(
-      normalizedNeedle,
-      finalHaystackWords,
-      finalNeedleWords
-    );
-  }
+  // If not all words exist, skip expensive ordered matching but still try
+  // fuzzy match for typos
+  if (!allWordsExist) return tryFuzzyMatch(haystack, needle);
 
   // Check if all the normalized needle words appear in order in the haystack,
   // allowing other words in between (e.g. "ingénieurs armement" should match
   // "corps des ingénieurs de l'armement").
   let lastIndex = -1;
-  let orderedMatch = true;
-  for (const word of finalNeedleWords) {
-    let nextIndex = -1;
-    for (let i = lastIndex + 1; i < finalHaystackWords.length; i++) {
-      if (wordsEqual(finalHaystackWords[i], word)) {
-        nextIndex = i;
-        break;
-      }
-    }
-
-    if (nextIndex === -1) {
-      orderedMatch = false;
-      break;
-    }
+  for (const word of needle.canonicalWords) {
+    const nextIndex = haystack.canonicalWords.indexOf(word, lastIndex + 1);
+    if (nextIndex === -1) return tryFuzzyMatch(haystack, needle);
     lastIndex = nextIndex;
   }
-
-  if (orderedMatch) return true;
-
-  // Only try expensive fuzzy matching if ordered match was close
-  return tryFuzzyMatch(normalizedNeedle, finalHaystackWords, finalNeedleWords);
+  return true;
 }
 
 /**
- * Helper function for fuzzy matching using Levenshtein distance
- * Separated to avoid duplicate code and allow early returns
+ * Levenshtein match of the needle against each window of as many consecutive
+ * haystack words.
  */
 function tryFuzzyMatch(
-  normalizedNeedle: string,
-  haystackWords: string[],
-  needleWords: string[]
+  haystack: FuzzyMatchText,
+  needle: FuzzyMatchText
 ): boolean {
-  const windowSize = Math.max(1, needleWords.length);
+  const normalizedNeedle = needle.normalized;
+  const haystackWords = haystack.words;
+  const windowSize = Math.max(1, needle.words.length);
   const allowedDistance = Math.max(
     1,
     Math.round(normalizedNeedle.length * 0.15)
@@ -549,7 +562,7 @@ function tryFuzzyMatch(
 
   // Early exit: if the allowed distance is very small and we have many words,
   // the fuzzy match is unlikely to help
-  if (allowedDistance < 2 && needleWords.length > 3) {
+  if (allowedDistance < 2 && needle.words.length > 3) {
     return false;
   }
 
@@ -559,15 +572,15 @@ function tryFuzzyMatch(
     50 // Don't check more than 50 windows
   );
 
+  const prefix = haystack.wordLengthPrefix;
   for (let i = 0; i < maxWindowsToCheck; i++) {
+    // Length of the window joined with single spaces, checked before building
+    // it and running the expensive Levenshtein calculation
+    const windowLength = prefix[i + windowSize] - prefix[i] + windowSize - 1;
+    const lengthDiff = Math.abs(windowLength - normalizedNeedle.length);
+    if (lengthDiff > allowedDistance * 2) continue;
+
     const currentWindow = haystackWords.slice(i, i + windowSize).join(" ");
-
-    // Quick length check before expensive Levenshtein calculation
-    const lengthDiff = Math.abs(currentWindow.length - normalizedNeedle.length);
-    if (lengthDiff > allowedDistance * 2) {
-      continue; // Skip this window, length difference is too large
-    }
-
     // Pass maxDistance for early termination in Levenshtein calculation
     if (
       levenshteinDistance(currentWindow, normalizedNeedle, allowedDistance) <=

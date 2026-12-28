@@ -69,10 +69,7 @@ const PublicationSchema = new Schema<IPublication>(
       type: String,
       required: true
     },
-    normalizedTitle: {
-      type: String,
-      index: true
-    },
+    normalizedTitle: String,
     normalizedTitleWords: {
       type: [String]
     },
@@ -89,9 +86,10 @@ const PublicationSchema = new Schema<IPublication>(
 );
 
 PublicationSchema.index({ id: 1 }, { unique: true });
-PublicationSchema.index({ title: 1 });
-PublicationSchema.index({ date_obj: 1 });
-PublicationSchema.index({ date_obj: -1, normalizedTitleWords: 1 });
+// Text alert keyword search (`normalizedTitleWords` $all / $in, date range,
+// newest first). Word-first so that the planner bounds the scan on the most
+// selective keyword.
+PublicationSchema.index({ normalizedTitleWords: 1, date_obj: -1 });
 
 // Pre-save hook to compute normalized title fields
 PublicationSchema.pre("save", function () {
