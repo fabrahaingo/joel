@@ -9,90 +9,20 @@ vi.mock("../utils/umami.ts", () => ({
 }));
 
 import { Publication } from "../models/Publication.ts";
-import { searchRecentPublicationsByKeywords } from "../commands/textAlert.ts";
 import {
-  buildTextAlertKeywordSearchPlan,
-  buildTextAlertSearchFilter
+  searchNearPublications,
+  searchRecentPublications
+} from "../commands/textAlert.ts";
+import {
+  alertMatchesTitle,
+  buildTextAlertFilter,
+  parseTextAlertQuery,
+  prepareAlertTitle
 } from "../utils/textAlertSearch.utils.ts";
-import {
-  fuzzyIncludesNormalized,
-  normalizeFrenchTextWithStopwords
-} from "../utils/text.utils.ts";
+import { normalizeFrenchTextWithStopwords } from "../utils/text.utils.ts";
 
-const SEARCH_LIMIT = 100;
-const COLLECT_LIMIT = SEARCH_LIMIT + 1;
-const FUZZY_CANDIDATE_LIMIT = 1000;
+const DISPLAY_LIMIT = 10;
 const DAY = 24 * 60 * 60 * 1000;
-
-interface Preview {
-  id: string;
-  title: string;
-  date: string;
-  date_obj: Date;
-  normalizedTitle: string;
-  normalizedTitleWords: string[];
-}
-
-// Strict `$all` query, then broad `$in` candidates kept when they fuzzily
-// match, collected until the cap and never older than the oldest result once
-// the cap is reached.
-async function referenceSearch(query: string, startDate: Date) {
-  const plan = buildTextAlertKeywordSearchPlan(query);
-  const filter = buildTextAlertSearchFilter(plan, startDate);
-  if (filter == null) return { publications: [], hasMore: false };
-  const projection = {
-    title: 1,
-    id: 1,
-    date: 1,
-    date_obj: 1,
-    normalizedTitle: 1,
-    normalizedTitleWords: 1,
-    _id: 0
-  };
-  const strict = (await Publication.find(filter, projection)
-    .sort({ date_obj: -1 })
-    .limit(COLLECT_LIMIT)
-    .lean()) as unknown as Preview[];
-  const map = new Map<string, Preview>();
-  for (const p of strict) map.set(p.id, p);
-  const broad = (await Publication.find(
-    {
-      date_obj: { $gte: startDate },
-      normalizedTitleWords: { $in: plan.keywords }
-    },
-    projection
-  )
-    .sort({ date_obj: -1 })
-    .limit(FUZZY_CANDIDATE_LIMIT)
-    .lean()) as unknown as Preview[];
-  const limitReached = broad.length === FUZZY_CANDIDATE_LIMIT;
-  for (const p of broad) {
-    if (map.has(p.id)) continue;
-    if (
-      !fuzzyIncludesNormalized(
-        p.normalizedTitle,
-        plan.normalizedQuery,
-        p.normalizedTitleWords,
-        plan.keywords
-      )
-    )
-      continue;
-    if (map.size >= COLLECT_LIMIT) {
-      const oldest = Math.min(
-        ...Array.from(map.values(), (v) => v.date_obj.getTime())
-      );
-      if (p.date_obj.getTime() <= oldest) break;
-    }
-    map.set(p.id, p);
-  }
-  const collected = Array.from(map.values()).sort(
-    (a, b) => b.date_obj.getTime() - a.date_obj.getTime()
-  );
-  const hasMoreFromCollected = collected.length > SEARCH_LIMIT;
-  const hasMore =
-    hasMoreFromCollected || (limitReached && collected.length === SEARCH_LIMIT);
-  return { publications: collected.slice(0, SEARCH_LIMIT), hasMore };
-}
 
 function mulberry32(seed: number) {
   let a = seed;
@@ -121,6 +51,16 @@ const WORDS = [
   "préfet",
   "armement",
   "ingénieurs",
+  "sous-préfet",
+  "décembre",
+  "AOÛT",
+  "49",
+  "490",
+  "clas",
+  "class",
+  "sans",
+  "maïs",
+  "M. Dupont",
   "rare"
 ];
 
@@ -161,6 +101,19 @@ const QUERIES = [
   "Décret portant nomination préfet",
   "rare budget",
   "attache concours",
+  "sous-préfet",
+  "sous-préfets concours",
+  "budget 49",
+  "nomination décembre",
+  "nomination aout",
+  "travaux sans budget",
+  "clas",
+  "class",
+  "49",
+  "décembre",
+  "sans",
+  "maïs",
+  "M. Dupont",
   "le la les de"
 ];
 
@@ -171,69 +124,109 @@ beforeEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe("searchRecentPublicationsByKeywords", () => {
-  it("returns the same results as the strict-then-broad reference search", async () => {
+describe("searchRecentPublications", () => {
+  it("counts and lists what the alert would match", async () => {
     await seed(mulberry32(75), 3000);
     const startDate = new Date(now - 90 * DAY);
-    for (const query of QUERIES) {
-      const expected = await referenceSearch(query, startDate);
-      const actual = await searchRecentPublicationsByKeywords(
+    const recent = await Publication.find({
+      date_obj: { $gte: startDate }
+    }).lean();
+    const totals: number[] = [];
+    for (const expression of QUERIES) {
+      const query = parseTextAlertQuery(expression);
+      const expected = recent
+        .filter(({ title }) =>
+          alertMatchesTitle(query, prepareAlertTitle(title))
+        )
+        .sort((a, b) => b.date_obj.getTime() - a.date_obj.getTime());
+      const actual = await searchRecentPublications(
         "Telegram",
         query,
         startDate
       );
-      if (actual == null) throw new Error(`search failed for ${query}`);
-      expect(actual.hasMore, query).toBe(expected.hasMore);
-      // Ties on date_obj may come back in either order from either query
-      const ids = (r: { publications: { id: string }[] }) =>
-        r.publications.map((p) => p.id).sort();
-      expect(ids(actual), query).toEqual(ids(expected));
+      if (actual == null) throw new Error(`search failed for ${expression}`);
+      expect(actual.total, expression).toBe(expected.length);
+      expect(actual.hasMore, expression).toBe(false);
+      // Ties on the date may come back in either order
       expect(
-        actual.publications.map((p) => p.date_obj.getTime()),
-        query
-      ).toEqual(expected.publications.map((p) => p.date_obj.getTime()));
+        actual.publications.map((p) => p.date),
+        expression
+      ).toEqual(expected.slice(0, DISPLAY_LIMIT).map((p) => p.date));
+      const expectedIds = new Set(expected.map((p) => p.id));
+      expect(actual.publications.every((p) => expectedIds.has(p.id))).toBe(
+        true
+      );
+      totals.push(actual.total);
     }
+    // Both the short path and the separate count are exercised
+    expect(totals.some((total) => total > 100)).toBe(true);
+    expect(totals.some((total) => total > 0 && total <= 100)).toBe(true);
   });
 
-  it("runs a single query for a one-keyword search", async () => {
-    await seed(mulberry32(76), 300);
-    const findSpy = vi.spyOn(Publication, "find");
-    await searchRecentPublicationsByKeywords(
+  it("counts separately only above 100 matches", async () => {
+    await seed(mulberry32(76), 3000);
+    const countSpy = vi.spyOn(Publication, "countDocuments");
+    const startDate = new Date(now - 90 * DAY);
+    await searchRecentPublications(
       "Telegram",
-      "budget",
-      new Date(now - 90 * DAY)
+      parseTextAlertQuery("rare"),
+      startDate
     );
-    expect(findSpy).toHaveBeenCalledTimes(1);
-    findSpy.mockClear();
-    await searchRecentPublicationsByKeywords(
+    expect(countSpy).not.toHaveBeenCalled();
+    await searchRecentPublications(
       "Telegram",
-      "budget Nouméa",
-      new Date(now - 90 * DAY)
+      parseTextAlertQuery("budget"),
+      startDate
     );
-    expect(findSpy).toHaveBeenCalledTimes(2);
+    expect(countSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("bounds the strict query on the word-first index", async () => {
+  it("bounds the query on the word-first index", async () => {
     await seed(mulberry32(77), 2000);
-    const plan = buildTextAlertKeywordSearchPlan("budget rare");
-    const filter = buildTextAlertSearchFilter(plan, new Date(now - 90 * DAY));
+    const filter = buildTextAlertFilter(
+      parseTextAlertQuery("budget rare"),
+      new Date(now - 90 * DAY)
+    );
     if (filter == null) throw new Error("no filter");
     const explain = (await Publication.find(filter)
       .sort({ date_obj: -1 })
-      .limit(COLLECT_LIMIT)
+      .limit(101)
       .explain("executionStats")) as unknown as {
       queryPlanner: { winningPlan: unknown };
-      executionStats: { totalKeysExamined: number; nReturned: number };
+      executionStats: { totalKeysExamined: number };
     };
-    const plan_ = JSON.stringify(explain.queryPlanner.winningPlan);
-    expect(plan_).toContain('"indexName":"normalizedTitleWords_1_date_obj_-1"');
-    expect(plan_).not.toContain("COLLSCAN");
-    // Bounded on the rare keyword: only its few entries are scanned
+    const winningPlan = JSON.stringify(explain.queryPlanner.winningPlan);
+    expect(winningPlan).toContain(
+      '"indexName":"normalizedTitleWords_1_date_obj_-1"'
+    );
+    expect(winningPlan).not.toContain("COLLSCAN");
+    // Bounded on the rare keyword: its few entries, plus a seek per word form
     const rareCount = await Publication.countDocuments({
       normalizedTitleWords: "rare"
     });
     expect(explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(
-      rareCount
+      rareCount + 3
     );
+  });
+});
+
+describe("searchNearPublications", () => {
+  it("finds titles with a typo in the query, and none for a single word", async () => {
+    await seed(mulberry32(78), 500);
+    const startDate = new Date(now - 90 * DAY);
+    const near = await searchNearPublications(
+      "Telegram",
+      parseTextAlertQuery("concours externne"),
+      startDate
+    );
+    expect(near.length).toBeGreaterThan(0);
+    expect(near.length).toBeLessThanOrEqual(DISPLAY_LIMIT);
+    expect(
+      await searchNearPublications(
+        "Telegram",
+        parseTextAlertQuery("externne"),
+        startDate
+      )
+    ).toEqual([]);
   });
 });

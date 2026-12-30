@@ -1,7 +1,8 @@
+import { mongo } from "mongoose";
 import User from "../models/User.ts";
 import { askFollowUpQuestion } from "../entities/FollowUpManager.ts";
 import { ISession, MessageApp, IUser } from "../types.ts";
-import { KEYBOARD_KEYS } from "../entities/Keyboard.ts";
+import { Keyboard, KEYBOARD_KEYS } from "../entities/Keyboard.ts";
 import { IPublication, Publication } from "../models/Publication.ts";
 import {
   fuzzyIncludesNormalized,
@@ -14,8 +15,11 @@ import { getJORFTextLink } from "../utils/JORFSearch.utils.ts";
 import { logError } from "../utils/debugLogger.ts";
 import { dateToString } from "../utils/date.utils.ts";
 import {
-  buildTextAlertKeywordSearchPlan,
-  buildTextAlertSearchFilter
+  buildNearMatchFilter,
+  buildTextAlertFilter,
+  isEmptyQuery,
+  parseTextAlertQuery,
+  TextAlertQuery
 } from "../utils/textAlertSearch.utils.ts";
 import {
   askBatchConfirmation,
@@ -27,16 +31,21 @@ import {
 } from "../utils/batch.utils.ts";
 
 const TEXT_ALERT_PROMPT =
-  "Quel texte souhaitez-vous rechercher ? Renseignez un mot ou une expression.\n\n" +
+  "Quel texte souhaitez-vous rechercher ? Renseignez un mot ou une expression.\n" +
+  "Tous les mots doivent figurer dans le titre du texte, dans n'importe quel ordre.\n\n" +
   "Pour créer plusieurs alertes d'un coup, écrivez une expression par ligne.";
 
 const TEXT_ALERT_BATCH_SEARCH_CONCURRENCY = 3;
 
 const TEXT_RESULT_DISPLAY_LIMIT = 10;
-const TEXT_RESULT_SEARCH_LIMIT = 100;
-const TEXT_RESULT_COLLECT_LIMIT = TEXT_RESULT_SEARCH_LIMIT + 1;
-const TEXT_FUZZY_CANDIDATE_MULTIPLIER = 15;
-const TEXT_FUZZY_CANDIDATE_MAX = 1000;
+// Count shown, as "plus de", when the exact one takes too long
+const TEXT_RESULT_FALLBACK_COUNT = 100;
+const TEXT_NEAR_CANDIDATE_LIMIT = 1000;
+const TEXT_SEARCH_TIMEOUT_MS = 30_000;
+const TEXT_COUNT_TIMEOUT_MS = 2_000;
+const MONGO_MAX_TIME_EXPIRED = 50;
+// Monthly matches above which the user is advised to narrow the expression
+const TEXT_ALERT_FREQUENT_PER_MONTH = 30;
 
 // Configurable number of years to search back (default: 2 years)
 // Can be overridden via TEXT_SEARCH_YEARS_BACK environment variable
@@ -92,6 +101,54 @@ async function askTextAlertQuestion(session: ISession): Promise<void> {
 const TEXT_ALERT_CONFIRMATION_PROMPT = (alertString: string) =>
   `Confirmez-vous vouloir ajouter une alerte pour *« ${alertString} »* ? (Oui/Non)`;
 
+const CONFIRM_YES = /^(?:✅\s*)?oui(?=$|[\s,.!])/i;
+const CONFIRM_NO = /^(?:❌\s*)?non(?=$|[\s,.!])/i;
+
+function confirmationKeyboard(session: ISession): Keyboard {
+  const lastRow = [KEYBOARD_KEYS.TEXT_SEARCH_NEW.key];
+  // WhatsApp accepts at most 3 buttons
+  if (session.messageApp !== "WhatsApp")
+    lastRow.push(KEYBOARD_KEYS.MAIN_MENU.key);
+  return [[{ text: "✅ Oui" }, { text: "❌ Non" }], lastRow];
+}
+
+type TextCount = Omit<TextSearchResult, "publications">;
+
+function describeCount({ total, hasMore }: TextCount): string {
+  const count = `${total.toLocaleString("fr-FR")} ${total > 1 ? "textes" : "texte"}`;
+  return hasMore ? `Plus de ${count}` : count;
+}
+
+function describePace({ perMonth }: TextCount): string {
+  const pace = Math.round(perMonth);
+  return pace < 1
+    ? "moins d'un par mois"
+    : `environ ${pace.toLocaleString("fr-FR")} par mois`;
+}
+
+function isTooFrequent({ perMonth }: TextCount): boolean {
+  return perMonth > TEXT_ALERT_FREQUENT_PER_MONTH;
+}
+
+function formatPublications(
+  session: ISession,
+  publications: PublicationPreview[]
+): string {
+  let text = "";
+  for (const publication of publications) {
+    const publicationLink = getJORFTextLink(publication.id);
+    const { type, cleanedTitle } = parsePublicationTitle(publication.title);
+
+    text += `*${publication.date.replaceAll("-", "/")}* - *${type}*`;
+    text +=
+      session.messageApp === "WhatsApp"
+        ? ` - ${publicationLink}\n`
+        : ` - [Cliquer ici](${publicationLink})\n`;
+    text += cleanedTitle ? `... ${cleanedTitle}\n\n` : "\n\n";
+  }
+  return text;
+}
+
 async function handleTextAlertAnswer(
   session: ISession,
   answer: string
@@ -124,6 +181,16 @@ async function handleSingleTextAlert(
   session: ISession,
   trimmedAnswer: string
 ): Promise<boolean> {
+  const query = parseTextAlertQuery(trimmedAnswer);
+  if (isEmptyQuery(query)) {
+    await session.sendMessage(
+      `*« ${trimmedAnswer} »* ne contient aucun mot utilisable pour une recherche ou une alerte. Merci d'indiquer au moins un mot significatif.`,
+      { forceNoKeyboard: true }
+    );
+    await askTextAlertQuestion(session);
+    return true;
+  }
+
   void session.sendMessage("Recherche en cours ...", {
     forceNoKeyboard: true
   });
@@ -133,9 +200,9 @@ async function handleSingleTextAlert(
   const startDate = new Date();
   startDate.setFullYear(startDate.getFullYear() - yearsBack);
 
-  const searchResult = await searchRecentPublicationsByKeywords(
+  const searchResult = await searchRecentPublications(
     session.messageApp,
-    trimmedAnswer,
+    query,
     startDate
   );
   if (searchResult == null) {
@@ -145,65 +212,38 @@ async function handleSingleTextAlert(
     return true;
   }
 
-  const matchingPublications = searchResult.publications;
+  const { publications, total } = searchResult;
+  const sinceText = `depuis ${plural(yearsBack, "an", "ans")} (${dateToString(startDate, "DMY").replaceAll("-", "/")})`;
 
   let text = "";
-
-  const hasResults = matchingPublications.length > 0;
-  const totalMatches = matchingPublications.length;
-  const hasMoreThan100 = searchResult.hasMore;
-
-  // Display only the first TEXT_RESULT_DISPLAY_LIMIT (10) results
-  const previewLimit = Math.min(
-    TEXT_RESULT_DISPLAY_LIMIT,
-    matchingPublications.length
-  );
-
-  const sinceText = ` depuis ${String(yearsBack)} an${yearsBack > 1 ? "s" : ""} (${dateToString(startDate, "DMY").replaceAll("-", "/")})`;
-
-  if (hasResults) {
-    if (hasMoreThan100) {
+  if (total === 0) {
+    text += `Aucun texte ne correspond à *« ${trimmedAnswer} »* ${sinceText}.\n\n`;
+    const nearPublications = await searchNearPublications(
+      session.messageApp,
+      query,
+      startDate
+    );
+    if (nearPublications.length > 0) {
       text +=
-        `Plus de ${String(TEXT_RESULT_SEARCH_LIMIT)} textes correspondent à *« ${trimmedAnswer} »*` +
-        sinceText;
-      text += `\\split`;
-      text += `Voici les ${String(previewLimit)} textes les plus récents :\n\n`;
-    } else if (totalMatches > TEXT_RESULT_DISPLAY_LIMIT) {
-      text +=
-        `${String(totalMatches)} textes correspondent à *« ${trimmedAnswer} »*` +
-        sinceText;
-      text += `\\split`;
-      text += `Voici les ${String(previewLimit)} textes les plus récents :\n\n`;
+        "Textes proches, pour lesquels l'alerte ne se déclencherait pas :\n\n" +
+        formatPublications(session, nearPublications);
     } else {
-      text += `Voici les ${String(previewLimit)} textes les plus récents correspondant à *« ${trimmedAnswer} »* :\n\n`;
+      text += "Vérifiez l'orthographe si vous attendiez des résultats.\n\n";
     }
   } else {
-    text += `Aucun texte ne correspond à *« ${trimmedAnswer} »*.` + sinceText;
-    text += `\n\n`;
-  }
-
-  for (let i = 0; i < previewLimit; i++) {
-    const publication = matchingPublications[i];
-    const publicationLink = getJORFTextLink(publication.id);
-    const { type, cleanedTitle } = parsePublicationTitle(publication.title);
-
-    // Format: Date - Type - Link
-    text += `*${publication.date.replaceAll("-", "/")}*`;
-    text += ` - *${type}*`;
-    if (session.messageApp === "WhatsApp") {
-      text += ` - ${publicationLink}\n`;
-    } else {
-      text += ` - [Cliquer ici](${publicationLink})\n`;
+    const pace = describePace(searchResult);
+    text +=
+      `${describeCount(searchResult)} ${total > 1 ? "correspondent" : "correspond"} à *« ${trimmedAnswer} »* ${sinceText}` +
+      `, ${searchResult.hasMore ? "au rythme récent d'" : "soit "}${pace}.`;
+    if (isTooFrequent(searchResult)) {
+      text += `\n\n⚠️ L'alerte sera très fréquente. Pour la préciser, choisissez « ${KEYBOARD_KEYS.TEXT_SEARCH_NEW.key.text} » et ajoutez un mot à l'expression.`;
     }
-
-    // Format: ... cleaned_title
-    if (cleanedTitle) {
-      text += `... ${cleanedTitle}\n\n`;
-    } else {
-      text += `\n\n`;
-    }
+    text +=
+      total > publications.length
+        ? `\\splitVoici les ${String(publications.length)} textes les plus récents :\n\n`
+        : "\n\n";
+    text += formatPublications(session, publications);
   }
-
   text += "\\split";
 
   let foundFollow: string | undefined = undefined;
@@ -217,7 +257,7 @@ async function handleSingleTextAlert(
       text += `Vous suivez déjà l'expression *« ${existingFollow} »*. ✅`;
       await session.sendMessage(text, {
         keyboard: [
-          [KEYBOARD_KEYS.TEXT_SEARCH.key],
+          [KEYBOARD_KEYS.TEXT_SEARCH_NEW.key],
           [KEYBOARD_KEYS.MAIN_MENU.key]
         ]
       });
@@ -237,10 +277,7 @@ async function handleSingleTextAlert(
     {
       context: { alertString: trimmedAnswer },
       messageOptions: {
-        keyboard: [
-          [{ text: "✅ Oui" }, { text: "❌ Non" }],
-          [KEYBOARD_KEYS.MAIN_MENU.key]
-        ]
+        keyboard: confirmationKeyboard(session)
       }
     }
   );
@@ -277,10 +314,7 @@ async function handleTextAlertConfirmation(
       {
         context,
         messageOptions: {
-          keyboard: [
-            [{ text: "✅ Oui" }, { text: "❌ Non" }],
-            [KEYBOARD_KEYS.MAIN_MENU.key]
-          ]
+          keyboard: confirmationKeyboard(session)
         }
       }
     );
@@ -291,7 +325,7 @@ async function handleTextAlertConfirmation(
     return false;
   }
 
-  if (/oui/i.test(trimmedAnswer)) {
+  if (CONFIRM_YES.test(trimmedAnswer)) {
     // Explicit guard (rather than `??=`) so both branches are individually
     // covered; the awaited `??=` form also confuses v8 statement coverage.
     // eslint-disable-next-line @typescript-eslint/prefer-nullish-coalescing
@@ -315,7 +349,7 @@ async function handleTextAlertConfirmation(
     return true;
   }
 
-  if (/non/i.test(trimmedAnswer)) {
+  if (CONFIRM_NO.test(trimmedAnswer)) {
     await session.sendMessage("Ok, aucune alerte n'a été enregistrée. 👌", {
       keyboard: [[KEYBOARD_KEYS.MAIN_MENU.key]]
     });
@@ -333,10 +367,7 @@ async function handleTextAlertConfirmation(
     {
       context,
       messageOptions: {
-        keyboard: [
-          [{ text: "✅ Oui" }, { text: "❌ Non" }],
-          [KEYBOARD_KEYS.MAIN_MENU.key]
-        ]
+        keyboard: confirmationKeyboard(session)
       }
     }
   );
@@ -345,7 +376,7 @@ async function handleTextAlertConfirmation(
 
 interface BatchAlertCandidate {
   alertString: string;
-  search: { count: number; hasMore: boolean } | null;
+  search: TextCount | null;
   similarFollow?: string;
 }
 
@@ -353,11 +384,12 @@ function describeBatchAlertCandidate(candidate: BatchAlertCandidate): string {
   let text = `*${candidate.alertString}* : `;
   const { search } = candidate;
   if (search == null) text += "recherche indisponible";
-  else if (search.hasMore)
-    text += `plus de ${String(TEXT_RESULT_SEARCH_LIMIT)} textes`;
-  else if (search.count === 0)
+  else if (search.total === 0)
     text += "⚠️ aucun texte (vérifiez l'orthographe)";
-  else text += plural(search.count, "texte", "textes");
+  else {
+    text += `${describeCount(search).toLowerCase()}, ${describePace(search)}`;
+    if (isTooFrequent(search)) text += " (⚠️ très fréquent)";
+  }
   if (candidate.similarFollow != null)
     text += `, proche de votre alerte « ${candidate.similarFollow} »`;
   return text;
@@ -378,33 +410,38 @@ async function handleTextAlertBatch(
   startDate.setFullYear(startDate.getFullYear() - yearsBack);
 
   const alreadyFollowed: string[] = [];
-  const pending: { alertString: string; similarFollow?: string }[] = [];
+  const withoutUsableWord: string[] = [];
+  const pending: {
+    alertString: string;
+    query: TextAlertQuery;
+    similarFollow?: string;
+  }[] = [];
   for (const alertString of alertStrings) {
     const { existingFollow, compatibleFollow } =
       session.user == null
         ? {}
         : findFollowedAlertString(session.user, alertString);
     if (existingFollow != null) alreadyFollowed.push(existingFollow);
-    else pending.push({ alertString, similarFollow: compatibleFollow });
+    else {
+      const query = parseTextAlertQuery(alertString);
+      if (isEmptyQuery(query)) withoutUsableWord.push(alertString);
+      else
+        pending.push({ alertString, query, similarFollow: compatibleFollow });
+    }
   }
 
   const candidates: BatchAlertCandidate[] = await mapWithConcurrency(
     pending,
     TEXT_ALERT_BATCH_SEARCH_CONCURRENCY,
-    async (item) => {
-      const result = await searchRecentPublicationsByKeywords(
+    async ({ alertString, query, similarFollow }) => ({
+      alertString,
+      similarFollow,
+      search: await searchRecentPublications(
         session.messageApp,
-        item.alertString,
+        query,
         startDate
-      );
-      return {
-        ...item,
-        search:
-          result == null
-            ? null
-            : { count: result.publications.length, hasMore: result.hasMore }
-      };
-    }
+      )
+    })
   );
 
   let text = "";
@@ -423,6 +460,12 @@ async function handleTextAlertBatch(
       (text === "" ? "" : "\n\n") +
       "Déjà suivies (ignorées) :" +
       alreadyFollowed.map((a) => `\n- *${a}* ✅`).join("");
+  }
+  if (withoutUsableWord.length > 0) {
+    text +=
+      (text === "" ? "" : "\n\n") +
+      "Sans mot utilisable (ignorées) :" +
+      withoutUsableWord.map((a) => `\n- *${a}*`).join("");
   }
   if (overflow.length > 0) {
     text +=
@@ -500,167 +543,130 @@ export const textAlertCommand = async (session: ISession): Promise<void> => {
   }
 };
 
-type PublicationPreview = Pick<
-  IPublication,
-  "title" | "date" | "id" | "date_obj"
-> & {
-  normalizedTitle: string;
-  normalizedTitleWords: string[];
-};
+type PublicationPreview = Pick<IPublication, "title" | "date" | "id">;
 
-function buildPublicationPreview(
-  publication: Pick<
-    IPublication,
-    | "title"
-    | "date"
-    | "id"
-    | "date_obj"
-    | "normalizedTitle"
-    | "normalizedTitleWords"
-  >
-): PublicationPreview {
-  let normalizedTitle: string;
-  let normalizedTitleWords: string[];
-  if (
-    typeof publication.normalizedTitle === "string" &&
-    Array.isArray(publication.normalizedTitleWords)
-  ) {
-    normalizedTitle = publication.normalizedTitle;
-    normalizedTitleWords = publication.normalizedTitleWords;
-  } else {
-    normalizedTitle = normalizeFrenchTextWithStopwords(publication.title);
-    normalizedTitleWords = normalizedTitle.split(" ").filter(Boolean);
-  }
-
-  return {
-    title: publication.title,
-    normalizedTitle,
-    normalizedTitleWords,
-    date: publication.date,
-    id: publication.id,
-    date_obj: publication.date_obj
-  };
+export interface TextSearchResult {
+  // Latest matches first, at most TEXT_RESULT_DISPLAY_LIMIT
+  publications: PublicationPreview[];
+  total: number;
+  // The exact count is unavailable: there are more than `total` matches
+  hasMore: boolean;
+  // Average matches per month, over the latest ones when `hasMore`
+  perMonth: number;
 }
 
-export async function searchRecentPublicationsByKeywords(
-  messageApp: MessageApp,
-  query: string,
-  startDate: Date
-): Promise<{ publications: PublicationPreview[]; hasMore: boolean } | null> {
-  try {
-    const plan = buildTextAlertKeywordSearchPlan(query);
-    const filter = buildTextAlertSearchFilter(plan, startDate);
-    if (filter == null) {
-      return {
-        publications: [],
-        hasMore: false
-      };
-    }
+async function logSearchError(messageApp: MessageApp, error: unknown) {
+  await logError(
+    messageApp,
+    "Failed to search publications by indexed keywords",
+    error
+  );
+}
 
-    const projection = {
+/**
+ * Publications since `startDate` that an alert on this query would have
+ * reported. Returns null when the search failed.
+ */
+export async function searchRecentPublications(
+  messageApp: MessageApp,
+  query: TextAlertQuery,
+  startDate: Date
+): Promise<TextSearchResult | null> {
+  const filter = buildTextAlertFilter(query, startDate);
+  if (filter == null)
+    return { publications: [], total: 0, hasMore: false, perMonth: 0 };
+
+  try {
+    const latest = await Publication.find(filter, {
       title: 1,
       id: 1,
       date: 1,
       date_obj: 1,
-      normalizedTitle: 1,
-      normalizedTitleWords: 1,
       _id: 0
-    };
-    const fuzzyCandidateLimit = Math.min(
-      TEXT_RESULT_SEARCH_LIMIT * TEXT_FUZZY_CANDIDATE_MULTIPLIER,
-      TEXT_FUZZY_CANDIDATE_MAX
-    );
+    })
+      .sort({ date_obj: -1 })
+      // One extra record tells whether a separate count is needed
+      .limit(TEXT_RESULT_FALLBACK_COUNT + 1)
+      .maxTimeMS(TEXT_SEARCH_TIMEOUT_MS)
+      .lean();
+    const publications = latest.slice(0, TEXT_RESULT_DISPLAY_LIMIT);
+    if (latest.length <= TEXT_RESULT_FALLBACK_COUNT)
+      return {
+        publications,
+        total: latest.length,
+        hasMore: false,
+        perMonth: latest.length / monthsSince(startDate)
+      };
 
-    // With a single keyword, the broad `$in` matches the same documents as the
-    // strict `$all`, in the same date order. Its candidates outside the strict
-    // results are then all at or before the oldest strict result, which the
-    // collect loop below discards, so the query is skipped.
-    const [strictPublications, broadCandidates] = await Promise.all([
-      Publication.find(filter, projection)
-        .sort({ date_obj: -1 })
-        // Fetch one extra record to know if there are more than the user-facing cap.
-        .limit(TEXT_RESULT_COLLECT_LIMIT)
-        .maxTimeMS(30000)
-        .lean(),
-      plan.keywords.length === 1
-        ? []
-        : Publication.find(
-            {
-              date_obj: { $gte: startDate },
-              normalizedTitleWords: { $in: plan.keywords }
-            },
-            projection
-          )
-            .sort({ date_obj: -1 })
-            .limit(fuzzyCandidateLimit)
-            .maxTimeMS(30000)
-            .lean()
-    ]);
-
-    const publicationsMap = new Map<string, PublicationPreview>();
-    let oldestCollectedTimestamp = Infinity;
-    for (const publication of strictPublications) {
-      const preview = buildPublicationPreview(publication);
-      publicationsMap.set(preview.id, preview);
-      oldestCollectedTimestamp = Math.min(
-        oldestCollectedTimestamp,
-        preview.date_obj.getTime()
+    try {
+      const total = await Publication.countDocuments(filter).maxTimeMS(
+        TEXT_COUNT_TIMEOUT_MS
       );
+      return {
+        publications,
+        total,
+        hasMore: false,
+        perMonth: total / monthsSince(startDate)
+      };
+    } catch (error) {
+      if (!isMongoTimeout(error)) await logSearchError(messageApp, error);
+      return {
+        publications,
+        total: TEXT_RESULT_FALLBACK_COUNT,
+        hasMore: true,
+        perMonth:
+          latest.length / monthsSince(latest[latest.length - 1].date_obj)
+      };
     }
-
-    const fuzzyCandidateLimitReached =
-      broadCandidates.length === fuzzyCandidateLimit;
-
-    for (const publication of broadCandidates) {
-      if (publicationsMap.has(publication.id)) continue;
-
-      const preview = buildPublicationPreview(publication);
-
-      if (
-        !fuzzyIncludesNormalized(
-          preview.normalizedTitle,
-          plan.normalizedQuery,
-          preview.normalizedTitleWords,
-          plan.keywords
-        )
-      ) {
-        continue;
-      }
-
-      if (
-        publicationsMap.size >= TEXT_RESULT_COLLECT_LIMIT &&
-        preview.date_obj.getTime() <= oldestCollectedTimestamp
-      ) {
-        break;
-      }
-
-      publicationsMap.set(preview.id, preview);
-      oldestCollectedTimestamp = Math.min(
-        oldestCollectedTimestamp,
-        preview.date_obj.getTime()
-      );
-    }
-
-    const collectedPublications = Array.from(publicationsMap.values()).sort(
-      (a, b) => b.date_obj.getTime() - a.date_obj.getTime()
-    );
-    const hasMoreFromCollected =
-      collectedPublications.length > TEXT_RESULT_SEARCH_LIMIT;
-    const hasMoreDueToFuzzyCandidateLimit =
-      !hasMoreFromCollected &&
-      fuzzyCandidateLimitReached &&
-      collectedPublications.length === TEXT_RESULT_SEARCH_LIMIT;
-    const hasMore = hasMoreFromCollected || hasMoreDueToFuzzyCandidateLimit;
-    return {
-      publications: collectedPublications.slice(0, TEXT_RESULT_SEARCH_LIMIT),
-      hasMore
-    };
   } catch (error) {
-    await logError(
-      messageApp,
-      "Failed to search publications by indexed keywords",
-      error
-    );
+    await logSearchError(messageApp, error);
+    return null;
   }
-  return null;
+}
+
+// At least a day, so that a burst of matches today has a finite pace
+function monthsSince(date: Date): number {
+  const days = Math.max(1, (Date.now() - date.getTime()) / 86_400_000);
+  return days / (365.25 / 12);
+}
+
+function isMongoTimeout(error: unknown): boolean {
+  return (
+    error instanceof mongo.MongoServerError &&
+    error.code === MONGO_MAX_TIME_EXPIRED
+  );
+}
+
+/**
+ * Latest publications whose title resembles the query (typo, other word form)
+ * without matching it. Candidates share an indexed keyword with the query, so
+ * a query with a single one is not searched.
+ */
+export async function searchNearPublications(
+  messageApp: MessageApp,
+  query: TextAlertQuery,
+  startDate: Date
+): Promise<PublicationPreview[]> {
+  if (query.keywords.length < 2) return [];
+  try {
+    const candidates = await Publication.find(
+      buildNearMatchFilter(query, startDate),
+      { title: 1, id: 1, date: 1, _id: 0 }
+    )
+      .sort({ date_obj: -1 })
+      .limit(TEXT_NEAR_CANDIDATE_LIMIT)
+      .maxTimeMS(TEXT_SEARCH_TIMEOUT_MS)
+      .lean();
+    return candidates
+      .filter((publication) =>
+        fuzzyIncludesNormalized(
+          normalizeFrenchTextWithStopwords(publication.title),
+          query.normalizedQuery
+        )
+      )
+      .slice(0, TEXT_RESULT_DISPLAY_LIMIT);
+  } catch (error) {
+    await logSearchError(messageApp, error);
+    return [];
+  }
 }

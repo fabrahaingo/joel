@@ -452,7 +452,7 @@ export interface FuzzyMatchText {
   wordLengthPrefix: number[];
 }
 
-function canonicalizePlural(word: string): string {
+export function canonicalizePlural(word: string): string {
   return word.length > 3 && (word.endsWith("s") || word.endsWith("x"))
     ? word.slice(0, -1)
     : word;

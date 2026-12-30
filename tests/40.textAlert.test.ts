@@ -12,6 +12,7 @@ vi.mock("../utils/umami.ts", () => ({
 import User, { USER_SCHEMA_VERSION } from "../models/User.ts";
 import { Publication } from "../models/Publication.ts";
 import { textAlertCommand } from "../commands/textAlert.ts";
+import { processMessage } from "../commands/Commands.ts";
 import { handleFollowUpMessage } from "../entities/FollowUpManager.ts";
 import type { ISession, IUser } from "../types.ts";
 
@@ -48,8 +49,7 @@ const seedPublications = (n: number, word = "budget") =>
       id: `JORFTEXT${String(i).padStart(4, "0")}`,
       source_id: `JORFTEXT${String(i).padStart(4, "0")}`,
       date: "2026-06-20",
-      // Distinct, strictly-descending dates so the strict cap and the fuzzy
-      // break-on-oldest path are exercised deterministically.
+      // One publication a day, going back from today
       date_obj: new Date(Date.now() - i * 24 * 60 * 60 * 1000),
       title: `Decret ${word} numero ${String(i)}`,
       tags: {},
@@ -90,6 +90,8 @@ describe("textAlertCommand", () => {
   });
 });
 
+const allText = () => sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
+
 describe("search-prompt answers", () => {
   it("re-asks on an empty answer", async () => {
     const session = makeSession(await makeUserDoc());
@@ -115,7 +117,16 @@ describe("search-prompt answers", () => {
     const session = makeSession(await makeUserDoc());
     await runQuery(session, "budget");
     const text = sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(text).toContain("Voici les");
+    expect(text).toContain("3 textes correspondent à *« budget »*");
+    expect(text).toContain("soit moins d'un par mois.");
+    expect(text.match(/Cliquer ici/g)).toHaveLength(3);
+  });
+
+  it("uses the singular for one result", async () => {
+    await seedPublications(1);
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget");
+    expect(allText()).toContain("1 texte correspond à *« budget »*");
   });
 
   it("summarises a medium result set (>10)", async () => {
@@ -126,12 +137,98 @@ describe("search-prompt answers", () => {
     expect(text).toContain("textes correspondent");
   });
 
-  it("summarises a large result set (>100)", async () => {
-    await seedPublications(105);
+  it("shows the exact count and pace of a large result set (>100)", async () => {
+    await seedPublications(125);
     const session = makeSession(await makeUserDoc());
     await runQuery(session, "budget");
-    const text = sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(text).toContain("Plus de 100");
+    const text = allText();
+    expect(text).toContain("125 textes correspondent");
+    expect(text).toContain("soit environ 5 par mois.");
+    expect(text).toContain("Voici les 10 textes les plus récents");
+    expect(text.match(/Cliquer ici/g)).toHaveLength(10);
+    expect(text).not.toContain("très fréquente");
+  });
+
+  it("falls back to a minimum when the count times out", async () => {
+    await seedPublications(105);
+    const spy = vi.spyOn(Publication, "countDocuments").mockReturnValueOnce({
+      maxTimeMS: () =>
+        Promise.reject(
+          new mongoose.mongo.MongoServerError({
+            message: "operation exceeded time limit",
+            code: 50
+          })
+        )
+    } as never);
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget");
+    spy.mockRestore();
+    const text = allText();
+    expect(text).toContain("Plus de 100 textes correspondent");
+    // Pace of the latest matches, one a day
+    expect(text).toContain("au rythme récent d'environ 31 par mois.");
+    expect(text).toContain("très fréquente");
+    expect(text.match(/Cliquer ici/g)).toHaveLength(10);
+    expect(logErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it("logs a count that fails for another reason, and still answers", async () => {
+    await seedPublications(105);
+    const spy = vi.spyOn(Publication, "countDocuments").mockReturnValueOnce({
+      maxTimeMS: () => Promise.reject(new Error("db down"))
+    } as never);
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget");
+    spy.mockRestore();
+    expect(allText()).toContain("Plus de 100 textes correspondent");
+    expect(logErrorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("advises narrowing an expression above 30 texts a month", async () => {
+    process.env.TEXT_SEARCH_YEARS_BACK = "1";
+    await Publication.collection.insertMany(
+      Array.from({ length: 372 }, (_, i) => ({
+        id: `F${String(i)}`,
+        date: "2026-06-20",
+        date_obj: new Date(),
+        title: "Budget",
+        tags: {},
+        normalizedTitleWords: ["budget"]
+      }))
+    );
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget");
+    expect(allText()).toContain("environ 31 par mois");
+    expect(allText()).toContain("très fréquente");
+    await runQuery(session, "budget\nclimat");
+    expect(allText()).toContain(
+      "1. *budget* : 372 textes, environ 31 par mois (⚠️ très fréquent)"
+    );
+  });
+
+  it("starts a new search from the confirmation button", async () => {
+    await seedPublications(2);
+    const session = makeSession(await makeUserDoc());
+    await processMessage(session, "/textAlert");
+    await processMessage(session, "climat");
+    expect(allText()).toContain("Confirmez-vous");
+    sendSpy.mockClear();
+    await processMessage(session, "📰 Autre recherche");
+    await processMessage(session, "budget");
+    expect(allText()).toContain("2 textes correspondent");
+  });
+
+  it("keeps the confirmation within 3 buttons on WhatsApp", async () => {
+    for (const app of ["WhatsApp", "Telegram"] as const) {
+      const session = makeSession(await makeUserDoc(), app);
+      await runQuery(session, "budget");
+      const options = (sendSpy.mock.calls.at(-1) as unknown[])[1] as {
+        keyboard: { text: string }[][];
+      };
+      const buttons = options.keyboard.flat().map((key) => key.text);
+      expect(buttons).toContain("📰 Autre recherche");
+      expect(buttons).toHaveLength(app === "WhatsApp" ? 3 : 4);
+    }
   });
 
   it("uses plain links for WhatsApp", async () => {
@@ -173,19 +270,19 @@ describe("search-prompt answers", () => {
     spy.mockRestore();
   });
 
-  it("treats a stopword-only query as no results", async () => {
-    const session = makeSession(await makeUserDoc());
-    await runQuery(session, "le la les de");
-    const text = sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(text).toContain("Aucun texte");
-  });
-
-  it("handles a query that normalises to nothing (with a user)", async () => {
-    const session = makeSession(await makeUserDoc());
-    await runQuery(session, "!!!");
-    const text = sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(text).toContain("Aucun texte");
-  });
+  it.each(["le la les de", "!!!"])(
+    "refuses %s, which has no usable word, and asks again",
+    async (query) => {
+      const session = makeSession(await makeUserDoc());
+      await runQuery(session, query);
+      expect(allText()).toContain("aucun mot utilisable");
+      expect(allText()).not.toContain("Confirmez-vous");
+      await seedPublications(2);
+      sendSpy.mockClear();
+      await handleFollowUpMessage(session, "budget");
+      expect(allText()).toContain("2 textes correspondent");
+    }
+  );
 
   it("logs when the confirmation prompt cannot be sent", async () => {
     await seedPublications(2);
@@ -198,51 +295,42 @@ describe("search-prompt answers", () => {
     );
   });
 
-  it("merges broad fuzzy candidates and skips non-matching ones (multi-keyword)", async () => {
-    const now = new Date();
-    await Publication.collection.insertMany([
-      {
-        id: "A",
-        source_id: "A",
-        date: "2026-06-20",
-        date_obj: now,
-        title: "Decret budget social",
-        tags: {},
-        normalizedTitle: "decret budget social",
-        normalizedTitleWords: ["decret", "budget", "social"]
-      },
-      {
-        // has "budget" word but title doesn't fuzzy-match "budget social" -> skipped
-        id: "B",
-        source_id: "B",
-        date: "2026-06-19",
-        date_obj: new Date(now.getTime() - 86400000),
-        title: "Loi finances publiques",
-        tags: {},
-        normalizedTitle: "loi finances publiques",
-        normalizedTitleWords: ["budget", "loi", "finances", "publiques"]
-      },
-      {
-        // only the "social" word, but the title fuzzy-includes the full query
-        id: "C",
-        source_id: "C",
-        date: "2026-06-18",
-        date_obj: new Date(now.getTime() - 2 * 86400000),
-        title: "Aide budget social mesures",
-        tags: {},
-        normalizedTitle: "aide budget social mesures",
-        normalizedTitleWords: ["social", "aide", "mesures"]
-      }
-    ]);
+  it("lists near matches apart when nothing matches exactly", async () => {
+    await seedPublications(2, "budget social");
+    await Publication.updateMany(
+      {},
+      { $set: { normalizedTitleWords: ["decret", "budget", "social"] } }
+    );
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget sociale");
+    expect(allText()).toContain("Aucun texte ne correspond");
+    expect(allText()).toContain("Textes proches");
+    expect(allText().match(/Cliquer ici/g)).toHaveLength(2);
+
+    sendSpy.mockClear();
+    await runQuery(session, "budget agriculture");
+    expect(allText()).toContain("Aucun texte ne correspond");
+    expect(allText()).not.toContain("Textes proches");
+  });
+
+  it("still answers when the near-match search fails", async () => {
+    const find = Publication.find.bind(Publication);
+    const spy = vi
+      .spyOn(Publication, "find")
+      .mockImplementationOnce(find as never)
+      .mockImplementationOnce(() => {
+        throw new Error("db down");
+      });
     const session = makeSession(await makeUserDoc());
     await runQuery(session, "budget social");
-    const text = sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(text).toContain("Voici les");
+    spy.mockRestore();
+    expect(allText()).toContain("Aucun texte ne correspond");
+    expect(allText()).toContain("Confirmez-vous");
+    expect(logErrorSpy).toHaveBeenCalled();
   });
 
   it("computes the preview and handles a title with no descriptive part", async () => {
-    // Raw insert (bypassing schema defaults) so normalizedTitle is absent ->
-    // the preview computes it. A bare type-only title yields no cleaned title.
+    // Raw insert without normalizedTitle. A bare type-only title yields no cleaned title.
     await Publication.collection.insertOne({
       id: "RAW1",
       source_id: "RAW1",
@@ -255,7 +343,7 @@ describe("search-prompt answers", () => {
     const session = makeSession(await makeUserDoc());
     await runQuery(session, "budget");
     const text = sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
-    expect(text).toContain("Voici les");
+    expect(text).toContain("1 texte correspond");
   });
 });
 
@@ -296,6 +384,28 @@ describe("confirmation answers", () => {
     expect(String(sendSpy.mock.calls.at(-1)?.[0])).toContain(
       "Alerte enregistrée"
     );
+  });
+
+  it.each(["Louis", "canon", "nonante", "non-titulaire"])(
+    "does not take %s for an answer",
+    async (answer) => {
+      const user = await makeUserDoc();
+      const session = makeSession(await User.findById(user._id));
+      await reachConfirmation(session);
+      await handleFollowUpMessage(session, answer);
+      expect(String(sendSpy.mock.calls[0][0])).toContain(
+        "n'a pas été reconnue"
+      );
+      expect((await User.findById(user._id))?.followedMeta).toHaveLength(0);
+    }
+  );
+
+  it("accepts a polite Oui", async () => {
+    const user = await makeUserDoc();
+    const session = makeSession(await User.findById(user._id));
+    await reachConfirmation(session);
+    await handleFollowUpMessage(session, "oui, merci");
+    expect((await User.findById(user._id))?.followedMeta).toHaveLength(1);
   });
 
   it("cancels on Non", async () => {
@@ -355,6 +465,13 @@ describe("batch text alerts (one per line)", () => {
     expect(text).toContain("1. *budget* : 3 textes");
     expect(text).toContain("2. *introuvable* : ⚠️ aucun texte");
     expect(text).toContain("Répondez *Oui*");
+  });
+
+  it("leaves out expressions without a searchable word", async () => {
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "budget\nde la");
+    expect(allSent()).toContain("Sans mot utilisable (ignorées) :\n- *de la*");
+    expect(allSent()).not.toContain("2. ");
   });
 
   it("adds every expression on Oui", async () => {

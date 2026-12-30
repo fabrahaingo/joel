@@ -19,10 +19,7 @@ vi.mock("../utils/debugLogger.ts", () => ({
 
 import User, { USER_SCHEMA_VERSION } from "../models/User.ts";
 import { notifyAlertStringUpdates } from "../notifications/alertStringNotifications.ts";
-import {
-  fuzzyIncludesNormalized,
-  normalizeFrenchText
-} from "../utils/text.utils.ts";
+import { normalizeFrenchText } from "../utils/text.utils.ts";
 import type { ExternalMessageOptions } from "../entities/Session.ts";
 import type { JORFSearchPublication } from "../entities/JORFSearchResponseMeta.ts";
 import type { NotificationTask } from "../notifications/notificationDispatch.ts";
@@ -100,7 +97,21 @@ const makeRecords = (r: () => number, n: number): JORFSearchPublication[] =>
     } as JORFSearchPublication;
   });
 
-// Per user, per follow: every record the alert fuzzily matches and that is
+const STOPWORDS = ["de", "des", "l", "au"];
+const singularWords = (text: string) =>
+  normalizeFrenchText(text)
+    .split(" ")
+    .filter((word) => !STOPWORDS.includes(word))
+    .map((word) => (word.length > 3 ? word.replace(/[sx]$/, "") : word));
+const containsAllWords = (title: string, alertString: string) => {
+  const titleWords = singularWords(title);
+  const alertWords = singularWords(alertString);
+  return (
+    alertWords.length > 0 && alertWords.every((w) => titleWords.includes(w))
+  );
+};
+
+// Per user, per follow: every record containing all the alert words and that is
 // either undated or published after the follow's lastUpdate.
 function expectedTasks(
   users: IUser[],
@@ -111,10 +122,8 @@ function expectedTasks(
     const map = new Map<string, JORFSearchPublication[]>();
     for (const follow of user.followedMeta) {
       if (!follow.alertString) continue;
-      const alert = normalizeFrenchText(follow.alertString);
       const matched = records.filter((record) => {
-        if (!fuzzyIncludesNormalized(normalizeFrenchText(record.title), alert))
-          return false;
+        if (!containsAllWords(record.title, follow.alertString)) return false;
         const publicationDate = record.date ? new Date(record.date) : null;
         return publicationDate
           ? publicationDate.getTime() > follow.lastUpdate.getTime()
@@ -210,9 +219,8 @@ describe("notifyAlertStringUpdates matching", () => {
   it("lets other callbacks run while matching many alerts and users", async () => {
     const r = mulberry32(75);
     const records = makeRecords(r, 50);
-    const alertPool = Array.from(
-      { length: 450 },
-      (_, i) => `${pick(r, TITLE_WORDS)} ${String(i)}`
+    const alertPool = Array.from({ length: 700 }, () =>
+      [1, 2, 3].map(() => pick(r, TITLE_WORDS)).join(" ")
     );
     const users = await seedUsers(r, 1200, alertPool);
 
