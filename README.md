@@ -19,6 +19,13 @@
     <img src="img/logo.png" alt="Logo" width="1142" height="1099">
   </a>
   <h3 align="center">Restez informé·e des nominations au JO de votre réseau, où que vous chattiez 💬</h3>
+  <p align="center">
+    <a href="https://www.joel-officiel.fr/"><strong>Découvrir JOEL et recevoir des alertes du Journal officiel</strong></a>
+    <br />
+    <a href="https://www.joel-officiel.fr/guide-utilisation.html">Guide d'utilisation</a>
+    ·
+    <a href="https://www.joel-officiel.fr/exemples-utilisation.html">Exemples</a>
+  </p>
 </p>
 
 <!-- TABLE OF CONTENTS -->
@@ -83,6 +90,8 @@ JOEL se base sur l'outil l'outil <a href="https://jorfsearch.steinertriples.ch/"
 JOEL requiert d'avoir téléchargé au moins une des applications compatibles (Telegram, WhatsApp, Matrix… ou la messagerie que vous brancherez vous-même 😎).
 
 ### Installation
+
+Depuis le [site](https://www.joel-officiel.fr/), vous pouvez ouvrir JOEL dans Tchap, WhatsApp, Signal, Telegram ou Matrix. Le [guide d'utilisation](https://www.joel-officiel.fr/guide-utilisation.html) explique les premiers pas.
 
 - Telegram : <a href="https://t.me/JOEL_hellofabot">Par ici !</a>
 - WhatsApp : <a href="https://wa.me/33769441915?text=Bonjour%20JOEL%20!">Par là !</a>
