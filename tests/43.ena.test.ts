@@ -276,7 +276,7 @@ describe("handleReferenceAnswer", () => {
     expect(text).toContain("mentionne");
   });
 
-  it("uses the publication title when the text is known", async () => {
+  it("shows the title and links to the reference when the text is known", async () => {
     await Publication.create({
       id: "JORFTEXT000002",
       source_id: "JORFTEXT000002",
@@ -289,6 +289,9 @@ describe("handleReferenceAnswer", () => {
     await handleReferenceAnswer(session, "JORFTEXT000002");
     const text = sendSpy.mock.calls.map((c) => String(c[0])).join("\n");
     expect(text).toContain("Decret du jour");
+    expect(text).toContain(
+      "[Lien du texte](https://bodata.steinertriples.ch/JORFTEXT000002/redirect)"
+    );
   });
 
   it("reports an empty reference and reopens search", async () => {

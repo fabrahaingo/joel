@@ -380,7 +380,7 @@ export async function handleReferenceAnswer(
     await logError(session.messageApp, `Text ${reference} not in dB`);
     message += `Le texte [${reference}](${getJORFTextLink(reference)})`;
   } else {
-    message += `*${reference}*- [Lien du texte](${getJORFTextLink(textFromDb.title)})\n`;
+    message += `*${reference}*- [Lien du texte](${getJORFTextLink(reference)})\n`;
     message += `${textFromDb.title}\n\n`;
     message += "Le texte";
   }
