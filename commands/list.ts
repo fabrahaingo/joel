@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import People from "../models/People.ts";
 import {
   FunctionTags,
@@ -131,7 +132,7 @@ export function buildFollowsListMessage(
       text += `${String(index + 1)}. *${followedName.nomPrenom}*`;
 
       if (followedName.JORFSearchLink !== undefined) {
-        if (session.messageApp !== "WhatsApp") {
+        if (supportsTextLinks(session.messageApp)) {
           text += ` - [JORFSearch](${followedName.JORFSearchLink})`;
         } else {
           text += `\n${followedName.JORFSearchLink}`;
@@ -251,11 +252,7 @@ export const listCommand = async (session: ISession) => {
       return;
     }
 
-    let text = buildFollowsListMessage(session, userFollows);
-
-    if (session.messageApp === "Signal")
-      text +=
-        "\nPour retirer un suivi, précisez le(s) nombre(s) à supprimer: *Retirer 1 4 7*";
+    const text = buildFollowsListMessage(session, userFollows);
 
     const tempKeyboard: Keyboard = [
       [KEYBOARD_KEYS.FOLLOWS_REMOVE.key],

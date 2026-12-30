@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import {
   ExtendedMiniUserInfo,
   ExternalMessageOptions,
@@ -335,7 +336,7 @@ export async function sendAlertStringUpdate(
   if (updatedRecordMap.size === 0) return true;
 
   const pluralHandler = updatedRecordMap.size > 1 ? "s" : "";
-  const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
+  const markdownLinkEnabled = supportsTextLinks(userInfo.messageApp);
 
   let notificationText = `📢 Nouvelle${pluralHandler} alerte${pluralHandler} texte :\n\n`;
 

@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import { formatSearchResult } from "../utils/formatSearchResult.ts";
 import {
   callJORFSearchPeople,
@@ -262,7 +263,7 @@ export async function searchPersonHistory(
     if (historyType === "latest") {
       text += formatSearchResult(
         JORFRes_data.slice(0, 2),
-        session.messageApp !== "WhatsApp",
+        supportsTextLinks(session.messageApp),
         {
           isConfirmation: true,
           numberUserFollowing: numberFollowers
@@ -271,7 +272,7 @@ export async function searchPersonHistory(
     } else {
       text += formatSearchResult(
         JORFRes_data,
-        session.messageApp !== "WhatsApp",
+        supportsTextLinks(session.messageApp),
         {
           numberUserFollowing: numberFollowers
         }
@@ -286,9 +287,6 @@ export async function searchPersonHistory(
     if (nbRecords > 2 || !isUserFollowingPerson) {
       if (historyType === "latest" && nbRecords > 2) {
         text += `\n${String(nbRecords - 2)} autres mentions au JORF non affichées.\n`;
-        if (session.messageApp === "Signal")
-          text += `\nPour voir l'historique complet, utilisez la commande: *Historique ${prenomNom}*.\n`;
-
         tempKeyboard.push([KEYBOARD_KEYS.FOLLOW_UP_HISTORY.key]);
       }
       if (!isUserFollowingPerson) {
@@ -301,8 +299,6 @@ export async function searchPersonHistory(
         text += `\nVous suivez *${prenomNom}* ✅`;
       } else {
         text += `\nVous ne suivez pas *${prenomNom}* 🙅‍♂️\n\n`;
-        if (session.messageApp === "Signal")
-          text += `Pour suivre, utilisez la commande:\n*Suivre ${prenomNom}*`;
       }
     }
     if (tempKeyboard.length < 2)

@@ -8,6 +8,10 @@ import { loadUser } from "../entities/Session.ts";
 interface MessageWorkflowOptions {
   isReply?: boolean;
   errorContext?: string;
+  /**
+   * The chat's first message as far as the app knows. A sender without an
+   * account is then welcomed if the message is empty or not understood.
+   */
   isFirstMessage?: boolean;
 }
 
@@ -35,7 +39,8 @@ export async function handleIncomingMessage(
     // The user lookup runs alongside the reset; the reset fields are applied
     // to what it returns, so the loaded user matches the stored one whichever
     // of the two the database ran first.
-    const prefetchUser = trimmedText !== "" && session.user == null;
+    const hasContent = trimmedText !== "" || isFirstMessage === true;
+    const prefetchUser = hasContent && session.user == null;
     const [res, rawUsers] = await Promise.all([
       User.updateOne(filter, { $set: inboundReset }),
       prefetchUser ? User.find(filter).lean<IUser[]>() : null
@@ -48,7 +53,7 @@ export async function handleIncomingMessage(
     if (isReply !== undefined) {
       session.isReply = isReply;
     }
-    if (trimmedText === "") return;
+    if (!hasContent) return;
 
     session.sendTypingAction();
 
@@ -69,7 +74,9 @@ export async function handleIncomingMessage(
       return;
     }
 
-    await processMessage(session, trimmedText, { isFirstMessage });
+    if (user == null)
+      await processMessage(session, trimmedText, { isFirstMessage });
+    else if (trimmedText !== "") await processMessage(session, trimmedText);
 
     if (user != null) await user.updateInteractionMetrics();
   } catch (error) {

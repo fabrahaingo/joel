@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import { QueryFilter, Types } from "mongoose";
 import {
   ExtendedMiniUserInfo,
@@ -401,7 +402,7 @@ export async function sendPeopleUpdate(
 
   const pluralHandler = updatedRecordMap.size > 1 ? "s" : "";
 
-  const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
+  const markdownLinkEnabled = supportsTextLinks(userInfo.messageApp);
 
   let notification_text = retroactive
     ? `${RETROACTIVE_HEADER} parmi les personnes que vous suivez :\n\n`

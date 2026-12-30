@@ -176,14 +176,15 @@ describe("listCommand", () => {
     expect(String(sendSpy.mock.calls[0][0])).toContain("aucun contact");
   });
 
-  it("lists follows (with a Signal hint)", async () => {
+  it("lists follows with a button to remove one", async () => {
     const user = await makeUserDoc();
     await user.addFollowedAlertString("budget");
     const fresh = await User.findById(user._id);
     await listCommand(makeSession(fresh, "Signal"));
     const text = String(sendSpy.mock.calls.at(-1)?.[0]);
     expect(text).toContain("budget");
-    expect(text).toContain("Retirer");
+    const options = sendSpy.mock.lastCall?.[1] as { keyboard: unknown };
+    expect(JSON.stringify(options.keyboard)).toContain("Retirer");
   });
 
   it("logs on error", async () => {

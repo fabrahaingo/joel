@@ -132,7 +132,8 @@ describe("loadAllMessageApps — Signal", () => {
       "http://signal-api:8080",
       "+33600000000"
     );
-    expect(signalConnect).toHaveBeenCalledTimes(1);
+    // Opening the receive socket would consume messages meant for the bot.
+    expect(signalConnect).not.toHaveBeenCalled();
     expect(messageAppOptions.signalCli).toBeDefined();
   });
 

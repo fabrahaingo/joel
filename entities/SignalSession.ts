@@ -7,11 +7,16 @@ import {
   recordSuccessfulDelivery
 } from "./Session.ts";
 import umami, { UmamiEvent } from "../utils/umami.ts";
-import { markdown2plainText, splitText } from "../utils/text.utils.ts";
-import { SignalRestClient } from "../utils/signalRestClient.ts";
-import { Keyboard, KEYBOARD_KEYS } from "./Keyboard.ts";
-import { logError } from "../utils/debugLogger.ts";
+import { markdown2SignalStyled, splitText } from "../utils/text.utils.ts";
+import {
+  SignalApiError,
+  SignalRestClient,
+  SignalSender,
+  signalSenderId
+} from "../utils/signalRestClient.ts";
 import { enforceKeyboardLimits } from "../utils/uiLimits.ts";
+import { Keyboard, KEYBOARD_KEYS } from "./Keyboard.ts";
+import { logError, logWarning } from "../utils/debugLogger.ts";
 import {
   chatThrottleKey,
   markSent,
@@ -40,13 +45,52 @@ const SIGNAL_SELECT_PROMPT = "👇 Choisissez une option";
  */
 export const SIGNAL_MESSAGE_BYTE_LIMIT = 2000;
 const SIGNAL_COOL_DOWN_DELAY_SECONDS = 2;
-// the Signal send path exposes no error taxonomy, so a failure is treated as transient:
-// resume from the failed chunk for a few capped-backoff attempts, then give up
-// (return false -> notification retried on a later run, user state unchanged).
+// signal-cli-rest-api reports a rate limit, but gives one same message for every
+// other failure (network, recipient who left Signal...). Those are treated as
+// transient: resume from the failed chunk for a few capped-backoff attempts,
+// then give up (return false -> notification retried on a later run, user state
+// unchanged).
 const MAX_SIGNAL_MESSAGE_RETRY = 3;
 const SIGNAL_MAX_BACKOFF_MS = 60_000;
 
 export const SIGNAL_API_SENDING_CONCURRENCY = 1;
+
+/** Numbers stored without their "+" get it back; account ids are kept as is. */
+function toRecipient(chatId: string): string {
+  return /^\d+$/.test(chatId) ? `+${chatId}` : chatId;
+}
+
+/**
+ * Moves an account stored under the sender's phone number to their Signal
+ * account id. If that id already has an account, both stay and a warning is
+ * logged: their follows are not merged.
+ */
+export async function adoptSignalAccountId(
+  sender: SignalSender
+): Promise<void> {
+  const { sourceNumber } = sender;
+  const accountId = signalSenderId(sender);
+  if (!sourceNumber || accountId == null) return;
+
+  const messageApp = SignalMessageApp;
+  const numberIds = [sourceNumber, sourceNumber.replace(/^\+/, "")];
+  let hasAccount =
+    (await User.exists({ messageApp, chatId: accountId })) != null;
+  for (const chatId of numberIds) {
+    if (hasAccount) break;
+    const res = await User.updateOne(
+      { messageApp, chatId },
+      { $set: { chatId: accountId } }
+    );
+    hasAccount = res.modifiedCount > 0;
+  }
+
+  if (await User.exists({ messageApp, chatId: { $in: numberIds } }))
+    await logWarning(
+      messageApp,
+      `${accountId} also has an account stored under their phone number`
+    );
+}
 
 export class SignalSession implements ISession {
   messageApp = SignalMessageApp;
@@ -84,12 +128,11 @@ export class SignalSession implements ISession {
   }
 
   sendTypingAction() {
-    const recipient = this.chatId.startsWith("+")
-      ? this.chatId
-      : "+" + this.chatId;
-    void this.signalCli.sendTyping(recipient).catch((error: unknown) => {
-      void logError("Signal", "Failed to send typing indicator", error);
-    });
+    void this.signalCli
+      .sendTyping(toRecipient(this.chatId))
+      .catch((error: unknown) => {
+        void logError("Signal", "Failed to send typing indicator", error);
+      });
   }
 
   log(args: { event: UmamiEvent; payload?: Record<string, unknown> }) {
@@ -111,6 +154,8 @@ export class SignalSession implements ISession {
       formattedData,
       { ...options, useAsyncUmamiLog: false, hasAccount: this.user != null }
     );
+
+    if (!delivered) return false;
 
     // Render a menu / selection as a native Signal poll. Mirrors the other
     // apps: an explicit keyboard becomes the poll options; otherwise the main
@@ -135,7 +180,7 @@ export class SignalSession implements ISession {
       }
       if (answers != null && answers.length > 0) {
         await this.signalCli.createPoll(
-          this.chatId.startsWith("+") ? this.chatId : "+" + this.chatId,
+          toRecipient(this.chatId),
           prompt,
           answers
         );
@@ -197,14 +242,12 @@ export async function sendSignalAppMessage(
   preSplitChunks?: string[],
   startChunk = 0
 ): Promise<boolean> {
-  const userPhoneIdInt = userPhoneId.startsWith("+")
-    ? userPhoneId
-    : "+" + userPhoneId;
+  const recipient = toRecipient(userPhoneId);
   // On a retry, reuse the chunks split on the first attempt (don't re-convert).
   const mArr =
     preSplitChunks ??
     splitText(
-      markdown2plainText(message),
+      markdown2SignalStyled(message),
       SIGNAL_MESSAGE_BYTE_LIMIT,
       undefined,
       "bytes"
@@ -219,7 +262,7 @@ export async function sendSignalAppMessage(
       // sent right after the text) goes out at once.
       const isLastChunk = i === mArr.length - 1;
       await waitForChatSlot(throttleKey, isLastChunk ? 0 : spacingMs);
-      await signalCli.sendMessage(userPhoneIdInt, mArr[i]);
+      await signalCli.sendMessage(recipient, mArr[i]);
       if (!isLastChunk) markSent(throttleKey, spacingMs);
 
       umami.log({
@@ -230,7 +273,12 @@ export async function sendSignalAppMessage(
     }
     await recordSuccessfulDelivery(SignalMessageApp, userPhoneId);
   } catch (error) {
-    if (retryNumber < MAX_SIGNAL_MESSAGE_RETRY) {
+    // After a timeout the message may still go out: a retry could duplicate it.
+    const retryable = !(
+      (error instanceof SignalApiError && error.isRateLimited) ||
+      (error instanceof Error && error.name === "TimeoutError")
+    );
+    if (retryable && retryNumber < MAX_SIGNAL_MESSAGE_RETRY) {
       const backoffMs =
         Math.min(Math.pow(2, retryNumber) * 1000, SIGNAL_MAX_BACKOFF_MS) +
         Math.random() * 1000;
@@ -248,7 +296,7 @@ export async function sendSignalAppMessage(
     }
     await logError(
       "Signal",
-      `Error sending signal message aborted after ${String(MAX_SIGNAL_MESSAGE_RETRY)} retries (chunk ${String(i + 1)}/${String(mArr.length)}) to ${userPhoneId}`,
+      `Error sending signal message aborted after ${String(retryNumber)} retries (chunk ${String(i + 1)}/${String(mArr.length)}) to ${userPhoneId}`,
       error
     );
     return false;

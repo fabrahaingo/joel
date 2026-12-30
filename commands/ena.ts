@@ -98,11 +98,7 @@ interface PromoConfirmContext {
 }
 
 async function askPromoQuestion(session: ISession): Promise<void> {
-  let text = PROMO_PROMPT_TEXT;
-  if (session.messageApp === "Signal")
-    text +=
-      "Utilisez la command /promos pour consulter la liste des promotions INSP et ENA disponibles.";
-  await askFollowUpQuestion(session, text, handlePromoAnswer, {
+  await askFollowUpQuestion(session, PROMO_PROMPT_TEXT, handlePromoAnswer, {
     messageOptions: {
       keyboard: PROMO_SEARCH_KEYBOARD
     }
@@ -147,11 +143,9 @@ async function handlePromoAnswer(
   }
 
   if (promoInfo == null) {
-    let text = `La promotion n'a pas été reconnue.👎`;
-    if (session.messageApp === "Signal")
-      text +=
-        "\nUtilisez la commande /promos pour consulter la liste des promotions INSP et ENA disponibles.";
-    await session.sendMessage(text, { forceNoKeyboard: true });
+    await session.sendMessage(`La promotion n'a pas été reconnue.👎`, {
+      forceNoKeyboard: true
+    });
     await askPromoQuestion(session);
     return true;
   }
@@ -306,10 +300,6 @@ export const promosCommand = async (session: ISession): Promise<void> => {
 
     text +=
       "\nLes promotions antérieures ne sont pas disponibles sur JORFSearch.\n\n";
-
-    if (session.messageApp === "Signal")
-      text +=
-        "Utilisez la commande /ENA ou /INSP pour suivre la promotion de votre choix.\n\n";
 
     await session.sendMessage(text, {
       keyboard: [
