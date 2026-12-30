@@ -2,7 +2,7 @@
 /**
  * Compares, for every text alert followed by an active user, the recent
  * publications matched by the fuzzy rule (substring, typos, ordered words)
- * with those matched by the whole-word rule of `alertMatchesTitle`.
+ * with those matched by the word rule of `alertMatchesTitle`.
  * Read-only. The output holds the alert expressions, free text that can name a
  * person: keep it out of public issues and pull requests.
  *
@@ -98,7 +98,7 @@ async function compareAlertMatching(days: number): Promise<void> {
   for (const row of changed) {
     console.log(
       `\n"${row.alertString}" (${String(row.followerCount)} followers): ` +
-        `fuzzy ${String(row.fuzzyCount)}, whole words ${String(row.wordCount)}, ` +
+        `fuzzy ${String(row.fuzzyCount)}, words ${String(row.wordCount)}, ` +
         `lost ${String(row.lost.length)}, gained ${String(row.gained.length)}`
     );
     for (const title of row.lost.slice(0, SAMPLE_TITLES))

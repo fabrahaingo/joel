@@ -12,7 +12,9 @@ const matches = (alert: string, title: string) =>
 describe("text alert query", () => {
   it("keeps distinct meaningful words in singular form", () => {
     expect(
-      parseTextAlertQuery("Décrets relatifs à l'éducation, décret").keywords
+      parseTextAlertQuery(
+        "Décrets relatifs à l'éducation, décret"
+      ).keywords.map(({ singular }) => singular)
     ).toEqual(["decret", "relatif", "education"]);
   });
 
@@ -23,7 +25,10 @@ describe("text alert query", () => {
 
   it("sets apart the words the index leaves out", () => {
     const query = parseTextAlertQuery("article 49 de décembre 2026");
-    expect(query.keywords).toEqual(["article", "2026"]);
+    expect(query.keywords).toEqual([
+      { singular: "article", prefix: "article" },
+      { singular: "2026", prefix: null }
+    ]);
     expect(query.unindexedWords).toEqual(["49", "decembre"]);
   });
 
@@ -46,7 +51,10 @@ describe("text alert match on a title", () => {
     ["L. 214-1", "Application de l'article L. 214-1 du code"],
     ["8 mars", "Arrêté du 8 mars 2026 fixant"],
     ["S.N.C.F.", "Statut du personnel de la S.N.C.F."],
-    ["maïs", "Semences de maïs"]
+    ["maïs", "Semences de maïs"],
+    ["Environnement", "Performance économique et environnementale"],
+    ["cyber", "Agence de la cybersécurité"],
+    ["travaux", "Ouverture de travaux publics"]
   ])("%s matches %s", (alert, title) => {
     expect(matches(alert, title)).toBe(true);
   });
@@ -59,6 +67,13 @@ describe("text alert match on a title", () => {
     ["sous-préfet", "Nomination d'un préfet"],
     ["article 49", "Application de l'article 16 de la Constitution"],
     ["de la", "Décret de la Miranda"],
+    ["Air", "Nomination d'une notaire salariée"],
+    ["Air", "Aire urbaine"],
+    ["Ozone", "Radio diffusée sur la zone de Confolens"],
+    ["Environnement", "Aménagement et microenvironnement"],
+    ["12345", "Décision 123456"],
+    ["Nantes", "Tribunal de Nanterre"],
+    ["procès", "Code de procédure pénale"],
     ["S.N.C.F.", "Nomination de M. Dupont (F.) au tribunal"],
     ["E.N.A.", "Permis de conduire de catégorie B + E"],
     ["Mme Son", "Nomination de Mme Durand"],

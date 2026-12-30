@@ -98,16 +98,24 @@ const makeRecords = (r: () => number, n: number): JORFSearchPublication[] =>
   });
 
 const STOPWORDS = ["de", "des", "l", "au"];
-const singularWords = (text: string) =>
+const meaningfulWords = (text: string) =>
   normalizeFrenchText(text)
     .split(" ")
-    .filter((word) => !STOPWORDS.includes(word))
-    .map((word) => (word.length > 3 ? word.replace(/[sx]$/, "") : word));
+    .filter((word) => !STOPWORDS.includes(word));
+const singular = (word: string) =>
+  word.length > 3 ? word.replace(/[sx]$/, "") : word;
 const containsAllWords = (title: string, alertString: string) => {
-  const titleWords = singularWords(title);
-  const alertWords = singularWords(alertString);
+  const titleWords = meaningfulWords(title);
+  const alertWords = meaningfulWords(alertString);
   return (
-    alertWords.length > 0 && alertWords.every((w) => titleWords.includes(w))
+    alertWords.length > 0 &&
+    alertWords.every((word) =>
+      titleWords.some(
+        (titleWord) =>
+          singular(titleWord) === singular(word) ||
+          (word.length >= 5 && titleWord.startsWith(word))
+      )
+    )
   );
 };
 

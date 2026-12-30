@@ -61,6 +61,9 @@ const WORDS = [
   "sans",
   "maïs",
   "M. Dupont",
+  "budgétaire",
+  "12345",
+  "123456",
   "rare"
 ];
 
@@ -110,6 +113,9 @@ const QUERIES = [
   "clas",
   "class",
   "49",
+  "12345",
+  "budgétaires",
+  "concour",
   "décembre",
   "sans",
   "maïs",
