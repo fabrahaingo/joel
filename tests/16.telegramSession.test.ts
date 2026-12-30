@@ -100,6 +100,23 @@ describe("sendTelegramMessage — happy path", () => {
   });
 });
 
+describe("sendTelegramMessage: keyboard limits", () => {
+  it("sends the main menu when the keyboard has too many buttons", async () => {
+    const keyboard = Array.from({ length: 21 }, (_, i) => [
+      { text: `b${String(i)}` }
+    ]);
+    const res = await sendTelegramMessage("TOK", "123", "hello", {
+      ...baseOpt,
+      keyboard
+    });
+    expect(res).toBe(true);
+    expect(logErrorSpy).toHaveBeenCalledTimes(1);
+    const payload = JSON.stringify(postSpy.mock.lastCall);
+    expect(payload).toContain("Mes suivis");
+    expect(payload).not.toContain("b20");
+  });
+});
+
 describe("sendTelegramMessage — error handling", () => {
   it("marks an active user blocked when the bot was blocked", async () => {
     userState.current = { status: "active" };

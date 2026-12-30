@@ -572,6 +572,21 @@ describe("matrixApp messages", () => {
     );
   });
 
+  it("handles a reaction only when it is one of JOEL's buttons", async () => {
+    const room = newRoom();
+    for (const key of ["👍", FOLLOWS_LIST])
+      emit("room.event", room, {
+        type: "m.reaction",
+        sender: "@alice:x",
+        event_id: `$${key}`,
+        origin_server_ts: Date.now(),
+        content: { "m.relates_to": { rel_type: "m.annotation", key } }
+      });
+    await flush();
+
+    expect(welcomedIn(room).map((c) => c.text)).toEqual([FOLLOWS_LIST]);
+  });
+
   it("ignores the bot's own messages", async () => {
     emit("room.event", newRoom(), {
       type: "m.room.message",

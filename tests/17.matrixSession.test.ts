@@ -91,6 +91,26 @@ describe("sendMatrixMessage", () => {
     expect(fake.sendMessage.mock.calls[0][0]).toBe("!room:hs");
   });
 
+  it("offers the main menu when the keyboard has too many buttons", async () => {
+    const { client, fake } = makeClient();
+    const res = await sendMatrixMessage(
+      ext(client),
+      { messageApp: "Matrix", chatId: "@u:hs", roomId: "!room:hs" },
+      "hello",
+      {
+        ...baseOpt,
+        keyboard: [
+          Array.from({ length: 21 }, (_, i) => ({ text: `b${String(i)}` }))
+        ]
+      }
+    );
+    expect(res).toBe(true);
+    expect(logErrorSpy).toHaveBeenCalledTimes(1);
+    const reactions = JSON.stringify(fake.sendEvent.mock.calls);
+    expect(reactions).toContain("Menu principal");
+    expect(reactions).not.toContain("b20");
+  });
+
   it("resolves the DM room from m.direct when no roomId is stored", async () => {
     const { client, fake } = makeClient();
     const res = await sendMatrixMessage(
@@ -494,6 +514,16 @@ describe("sendPollMenu / closePollMenu", () => {
       "org.matrix.msc3381.poll.start",
       expect.any(Object)
     );
+  });
+
+  it("does not send a poll with too many options", async () => {
+    const { client, fake } = makeClient();
+    const res = await sendPollMenu(ext(client), "!room:hs", {
+      title: "Menu",
+      options: Array.from({ length: 21 }, (_, i) => ({ text: `b${String(i)}` }))
+    });
+    expect(res).toBe(false);
+    expect(fake.sendEvent).not.toHaveBeenCalled();
   });
 
   it("sends a poll end event", async () => {

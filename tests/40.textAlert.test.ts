@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { findKeyboardIssue } from "../utils/uiLimits.ts";
+import { expectKeyboardsToFit } from "./keyboardChecks.ts";
 import mongoose from "mongoose";
 
 const { logErrorSpy } = vi.hoisted(() => ({
@@ -16,7 +18,20 @@ import { processMessage } from "../commands/Commands.ts";
 import { handleFollowUpMessage } from "../entities/FollowUpManager.ts";
 import type { ISession, IUser } from "../types.ts";
 
-const sendSpy = vi.fn(() => Promise.resolve(true));
+const sent: unknown[][] = [];
+const recordSend = (...args: unknown[]) => {
+  sent.push(args);
+  return Promise.resolve(true);
+};
+const sendSpy = vi.fn(recordSend);
+afterEach(() => {
+  expectKeyboardsToFit(sent.splice(0), [
+    "Telegram",
+    "Matrix",
+    "Tchap",
+    "Signal"
+  ]);
+});
 const makeSession = (
   user: IUser | null,
   app: ISession["messageApp"] = "Telegram"
@@ -71,7 +86,7 @@ beforeEach(async () => {
   await mongoose.connection.db.dropDatabase();
   await Publication.createIndexes();
   vi.clearAllMocks();
-  sendSpy.mockResolvedValue(true);
+  sendSpy.mockImplementation(recordSend);
 });
 afterEach(() => {
   delete process.env.TEXT_SEARCH_YEARS_BACK;
@@ -244,12 +259,13 @@ describe("search-prompt answers", () => {
     for (const app of ["WhatsApp", "Telegram"] as const) {
       const session = makeSession(await makeUserDoc(), app);
       await runQuery(session, "budget");
-      const options = (sendSpy.mock.calls.at(-1) as unknown[])[1] as {
+      const options = sendSpy.mock.lastCall?.[1] as {
         keyboard: { text: string }[][];
       };
       const buttons = options.keyboard.flat().map((key) => key.text);
       expect(buttons).toContain("📰 Autre recherche");
       expect(buttons).toHaveLength(app === "WhatsApp" ? 3 : 4);
+      expect(findKeyboardIssue(app, buttons)).toBeNull();
     }
   });
 

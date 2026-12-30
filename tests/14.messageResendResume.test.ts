@@ -25,7 +25,7 @@ import {
   WHATSAPP_MESSAGE_CHAR_LIMIT,
   WHATSAPP_MAX_LINES
 } from "../entities/WhatsAppSession.ts";
-import { SIGNAL_MESSAGE_CHAR_LIMIT } from "../entities/SignalSession.ts";
+import { SIGNAL_MESSAGE_BYTE_LIMIT } from "../entities/SignalSession.ts";
 import type { ExtendedMiniUserInfo } from "../entities/Session.ts";
 import type { WhatsAppAPI } from "whatsapp-api-js/middleware/express";
 import type { SignalRestClient } from "../utils/signalRestClient.ts";
@@ -119,12 +119,12 @@ describe("sendWhatsAppMessage — resume from failed chunk", () => {
 describe("sendSignalAppMessage — resume from failed chunk", () => {
   // Distinct per-chunk content so we can detect a duplicated chunk by value.
   const signalBody =
-    "A".repeat(SIGNAL_MESSAGE_CHAR_LIMIT) +
-    "B".repeat(SIGNAL_MESSAGE_CHAR_LIMIT) +
+    "A".repeat(SIGNAL_MESSAGE_BYTE_LIMIT) +
+    "B".repeat(SIGNAL_MESSAGE_BYTE_LIMIT) +
     "C".repeat(100); // 3 chunks
 
   it("resumes from the failed chunk instead of losing the remainder", async () => {
-    const chunks = splitText(signalBody, SIGNAL_MESSAGE_CHAR_LIMIT);
+    const chunks = splitText(signalBody, SIGNAL_MESSAGE_BYTE_LIMIT);
     expect(chunks.length).toBeGreaterThanOrEqual(3);
 
     const sentTexts: string[] = [];

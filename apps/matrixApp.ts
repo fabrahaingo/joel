@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { isKeyboardLabel } from "../entities/Keyboard.ts";
 import {
   AutojoinUpgradedRoomsMixin,
   MatrixClient,
@@ -421,9 +422,14 @@ function handleCommand(roomId: string, event: MatrixRoomEvent) {
           msgText = event.content.body;
           break;
 
-        case "m.reaction":
-          msgText = event.content["m.relates_to"]?.key;
+        case "m.reaction": {
+          // Buttons are reactions carrying a label; any other emoji is just a
+          // reaction to the message.
+          const key = event.content["m.relates_to"]?.key;
+          if (key == null || !isKeyboardLabel(key)) return;
+          msgText = key;
           break;
+        }
 
         case "m.poll.response":
         case "org.matrix.msc3381.poll.response": {

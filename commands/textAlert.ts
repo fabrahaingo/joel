@@ -116,7 +116,10 @@ function confirmationKeyboard(session: ISession): Keyboard {
   // WhatsApp accepts at most 3 buttons
   if (session.messageApp !== "WhatsApp")
     lastRow.push(KEYBOARD_KEYS.MAIN_MENU.key);
-  return [[{ text: "✅ Oui" }, { text: "❌ Non" }], lastRow];
+  return [
+    [KEYBOARD_KEYS.CONFIRM_YES.key, KEYBOARD_KEYS.CONFIRM_NO.key],
+    lastRow
+  ];
 }
 
 type TextCount = Omit<TextSearchResult, "publications">;

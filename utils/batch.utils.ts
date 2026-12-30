@@ -53,11 +53,11 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
-export const BATCH_CONFIRM_ALL = "✅ Tout ajouter";
-export const BATCH_CANCEL = "❌ Annuler";
+export const BATCH_CONFIRM_ALL = KEYBOARD_KEYS.BATCH_ADD_ALL.key.text;
+export const BATCH_CANCEL = KEYBOARD_KEYS.BATCH_CANCEL.key.text;
 
 const BATCH_CONFIRM_KEYBOARD: Keyboard = [
-  [{ text: BATCH_CONFIRM_ALL }, { text: BATCH_CANCEL }],
+  [KEYBOARD_KEYS.BATCH_ADD_ALL.key, KEYBOARD_KEYS.BATCH_CANCEL.key],
   [KEYBOARD_KEYS.MAIN_MENU.key]
 ];
 

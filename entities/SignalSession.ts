@@ -9,8 +9,9 @@ import {
 import umami, { UmamiEvent } from "../utils/umami.ts";
 import { markdown2plainText, splitText } from "../utils/text.utils.ts";
 import { SignalRestClient } from "../utils/signalRestClient.ts";
-import { KEYBOARD_KEYS } from "./Keyboard.ts";
+import { Keyboard, KEYBOARD_KEYS } from "./Keyboard.ts";
 import { logError } from "../utils/debugLogger.ts";
+import { enforceKeyboardLimits } from "../utils/uiLimits.ts";
 import {
   chatThrottleKey,
   markSent,
@@ -33,7 +34,11 @@ const SIGNAL_MAIN_MENU_LABELS = [
 const SIGNAL_MAIN_MENU_PROMPT = "🏠 Menu principal";
 const SIGNAL_SELECT_PROMPT = "👇 Choisissez une option";
 
-export const SIGNAL_MESSAGE_CHAR_LIMIT = 2000;
+/**
+ * In UTF-8 bytes. signal-cli turns a longer body into a text attachment, which
+ * the recipient has to download or expand.
+ */
+export const SIGNAL_MESSAGE_BYTE_LIMIT = 2000;
 const SIGNAL_COOL_DOWN_DELAY_SECONDS = 2;
 // the Signal send path exposes no error taxonomy, so a failure is treated as transient:
 // resume from the failed chunk for a few capped-backoff attempts, then give up
@@ -115,22 +120,25 @@ export class SignalSession implements ISession {
       let answers: string[] | undefined;
       let prompt = SIGNAL_SELECT_PROMPT;
       if (options?.keyboard != null) {
-        answers = options.keyboard.flat().map((k) => k.text);
-      } else if (!options?.forceNoKeyboard) {
+        const keyboard = await enforceKeyboardLimits(
+          SignalMessageApp,
+          withPollCompanion(options.keyboard)
+        );
+        answers = keyboard?.flat().map((k) => k.text);
+      }
+      if (
+        answers == null &&
+        (options?.keyboard != null || !options?.forceNoKeyboard)
+      ) {
         answers = SIGNAL_MAIN_MENU_LABELS;
         prompt = SIGNAL_MAIN_MENU_PROMPT;
       }
-      // A Signal poll needs at least two options. A single-option menu can't be
-      // a poll, so fall back to the full main menu; skip empty menus entirely.
-      if (answers?.length === 1) {
-        answers = SIGNAL_MAIN_MENU_LABELS;
-        prompt = SIGNAL_MAIN_MENU_PROMPT;
-      }
-      if (answers != null && answers.length >= 2) {
-        const recipient = this.chatId.startsWith("+")
-          ? this.chatId
-          : "+" + this.chatId;
-        await this.signalCli.createPoll(recipient, prompt, answers);
+      if (answers != null && answers.length > 0) {
+        await this.signalCli.createPoll(
+          this.chatId.startsWith("+") ? this.chatId : "+" + this.chatId,
+          prompt,
+          answers
+        );
       }
     } catch (error) {
       await logError("Signal", "Failed to send Signal poll menu", error);
@@ -142,6 +150,16 @@ export class SignalSession implements ISession {
   extractMessageAppsOptions(): ExternalMessageOptions {
     return { signalCli: this.signalCli };
   }
+}
+
+// A Signal poll needs two options, so a lone button is paired with the help
+// (or with the main menu when the button is the help itself).
+function withPollCompanion(keyboard: Keyboard): Keyboard {
+  const buttons = keyboard.flat();
+  if (buttons.length !== 1) return keyboard;
+  const { HELP, MAIN_MENU } = KEYBOARD_KEYS;
+  const companion = buttons[0].text === HELP.key.text ? MAIN_MENU : HELP;
+  return [buttons, [companion.key]];
 }
 
 export async function extractSignalAppSession(
@@ -185,7 +203,12 @@ export async function sendSignalAppMessage(
   // On a retry, reuse the chunks split on the first attempt (don't re-convert).
   const mArr =
     preSplitChunks ??
-    splitText(markdown2plainText(message), SIGNAL_MESSAGE_CHAR_LIMIT);
+    splitText(
+      markdown2plainText(message),
+      SIGNAL_MESSAGE_BYTE_LIMIT,
+      undefined,
+      "bytes"
+    );
   const throttleKey = chatThrottleKey(SignalMessageApp, userPhoneId);
   const spacingMs = SIGNAL_COOL_DOWN_DELAY_SECONDS * 1000;
   let i = startChunk;
