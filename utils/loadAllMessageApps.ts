@@ -53,7 +53,6 @@ export async function loadAllMessageApps(messageApps?: MessageApp[]): Promise<{
         SIGNAL_API_URL,
         SIGNAL_PHONE_NUMBER
       );
-      await signalCli.connect();
       resolved.signalCli = signalCli;
       enabledApps.push("Signal");
     }

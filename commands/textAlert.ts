@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import { mongo, QueryFilter } from "mongoose";
 import User from "../models/User.ts";
 import { askFollowUpQuestion } from "../entities/FollowUpManager.ts";
@@ -150,10 +151,9 @@ function formatPublications(
     const { type, cleanedTitle } = parsePublicationTitle(publication.title);
 
     text += `*${publication.date.replaceAll("-", "/")}* - *${type}*`;
-    text +=
-      session.messageApp === "WhatsApp"
-        ? ` - ${publicationLink}\n`
-        : ` - [Cliquer ici](${publicationLink})\n`;
+    text += supportsTextLinks(session.messageApp)
+      ? ` - [Cliquer ici](${publicationLink})\n`
+      : ` - ${publicationLink}\n`;
     text += cleanedTitle ? `... ${cleanedTitle}\n\n` : "\n\n";
   }
   return text;

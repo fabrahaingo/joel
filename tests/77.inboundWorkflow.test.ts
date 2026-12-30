@@ -124,6 +124,28 @@ describe("handleIncomingMessage", () => {
     ).toBe(false);
   });
 
+  it("flags a stranger's first message, even an empty one", async () => {
+    for (const text of ["Salut", ""]) {
+      const session = makeSession("404");
+      await handleIncomingMessage(session, text, { isFirstMessage: true });
+      expect(processMessageSpy).toHaveBeenLastCalledWith(session, text, {
+        isFirstMessage: true
+      });
+    }
+  });
+
+  it("does not welcome an account holder on their first message", async () => {
+    await makeUser("408");
+    await handleIncomingMessage(makeSession("408"), "", {
+      isFirstMessage: true
+    });
+    expect(processMessageSpy).not.toHaveBeenCalled();
+
+    const session = makeSession("408");
+    await handleIncomingMessage(session, "Salut", { isFirstMessage: true });
+    expect(processMessageSpy.mock.calls).toEqual([[session, "Salut"]]);
+  });
+
   it("still deletes a user who follows nothing", async () => {
     await makeUser("wf-nothing", { followedNames: [] });
     const session = makeSession("wf-nothing");

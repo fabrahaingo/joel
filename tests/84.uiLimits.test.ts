@@ -10,10 +10,17 @@ import { isKeyboardLabel, KEYBOARD_KEYS } from "../entities/Keyboard.ts";
 import {
   enforceKeyboardLimits,
   findKeyboardIssue,
-  KEYBOARD_LIMITS
+  KEYBOARD_LIMITS,
+  supportsTextLinks
 } from "../utils/uiLimits.ts";
 import { expectKeyboardsToFit } from "./keyboardChecks.ts";
-import { sanitizeUserInput, splitText } from "../utils/text.utils.ts";
+import {
+  markdown2plainText,
+  markdown2SignalStyled,
+  markdownLinks2Text,
+  sanitizeUserInput,
+  splitText
+} from "../utils/text.utils.ts";
 import { MessageApp } from "../types.ts";
 
 const apps = Object.keys(KEYBOARD_LIMITS) as (keyof typeof KEYBOARD_LIMITS)[];
@@ -138,5 +145,66 @@ describe("splitText cuts", () => {
   it("always progresses when one character exceeds the limit", () => {
     expect(splitText("🎓🎓", 1)).toEqual(["🎓", "🎓"]);
     expect(splitText("🎓🎓", 2, undefined, "bytes")).toEqual(["🎓", "🎓"]);
+  });
+});
+
+describe("links in apps without link labels", () => {
+  it("knows which apps show a link behind a label", () => {
+    const apps: MessageApp[] = [
+      "Telegram",
+      "Matrix",
+      "Tchap",
+      "WhatsApp",
+      "Signal"
+    ];
+    expect(apps.filter(supportsTextLinks)).toEqual([
+      "Telegram",
+      "Matrix",
+      "Tchap"
+    ]);
+  });
+
+  it("writes the label, then the untouched address", () => {
+    expect(
+      markdown2plainText(
+        markdownLinks2Text(
+          "de *Nathann Cohen* : [JORFSearch](https://a.fr/data/nominations_JORF/)\n_fin_"
+        )
+      )
+    ).toBe(
+      "de Nathann Cohen : JORFSearch\nhttps://a.fr/data/nominations_JORF/\nfin"
+    );
+  });
+
+  it("converts emphasis for Signal and keeps emoji", () => {
+    expect(markdown2SignalStyled("🔐 *Gras* et _italique_ : *a@b.fr*")).toBe(
+      "🔐 **Gras** et *italique* : **a@b.fr**"
+    );
+    expect(
+      markdown2SignalStyled("*A* - *B*\n[x](https://a.fr/b_c_d) _e_")
+    ).toBe("**A** - **B**\nx\nhttps://a.fr/b_c_d *e*");
+  });
+
+  it("converts every link and leaves emphasis marks in addresses alone", () => {
+    expect(
+      markdown2SignalStyled(
+        "[a](https://a.fr/_b_) [c](https://a.fr/~d|e) *x~y* _x|y_"
+      )
+    ).toBe("a\nhttps://a.fr/_b_ c\nhttps://a.fr/\\~d\\|e **x\\~y** *x\\|y*");
+  });
+
+  it("escapes characters Signal would read as formatting", () => {
+    expect(markdown2SignalStyled("2 * 3 ~ `x` ||y|| nom_de_code")).toBe(
+      "2 \\* 3 \\~ \\`x\\` \\|\\|y\\|\\| nom_de_code"
+    );
+  });
+
+  it("keeps the underscores of a bare or labelled address", () => {
+    expect(markdown2plainText("*Nom_x*\nhttps://a.fr/b_c?d_e=1 _f_")).toBe(
+      "Nomx\nhttps://a.fr/b_c?d_e=1 f"
+    );
+    expect(markdown2plainText("*[x](https://a.fr/b_c)*")).toBe(
+      "[x](https://a.fr/b_c)"
+    );
   });
 });

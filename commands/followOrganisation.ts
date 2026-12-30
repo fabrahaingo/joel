@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import Organisation from "../models/Organisation.ts";
 import User from "../models/User.ts";
 import { IOrganisation, ISession, WikidataId } from "../types.ts";
@@ -121,12 +122,7 @@ async function processOrganisationSearch(
   }
 
   if (orgResults.length == 0) {
-    let text = `Votre recherche n'a donné aucun résultat. 👎\nVeuillez essayer de nouveau la commande.`;
-    if (session.messageApp === "Signal") {
-      text += `\n\nFormat:\n*RechercherO Nom de l'organisation*\nou\n*RechercherO WikidataId de l'organisation*`;
-    } else {
-      text += `\n\nFormat:\n*Nom de l'organisation*\nou\n*WikidataId de l'organisation*`;
-    }
+    const text = `Votre recherche n'a donné aucun résultat. 👎\nVeuillez essayer de nouveau la commande.\n\nFormat:\n*Nom de l'organisation*\nou\n*WikidataId de l'organisation*`;
     await session.sendMessage(text, { keyboard: ORGANISATION_SEARCH_KEYBOARD });
     return;
   }
@@ -148,7 +144,7 @@ async function handleSingleOrganisationResult(
   const orgUrl = getJORFSearchLinkOrganisation(organisation.wikidataId);
 
   let text = `Une organisation correspond à votre recherche:\n\n*${organisation.nom}* (${organisation.wikidataId})`;
-  if (session.messageApp === "WhatsApp") {
+  if (!supportsTextLinks(session.messageApp)) {
     text += `\n${orgUrl}`;
   } else {
     text += ` - [JORFSearch](${orgUrl})`;
@@ -202,7 +198,7 @@ async function handleMultipleOrganisationResults(
 
     text += `${String(k + 1)}. *${organisation_k.nom}* (${organisation_k.wikidataId})`;
 
-    if (session.messageApp === "WhatsApp") {
+    if (!supportsTextLinks(session.messageApp)) {
       text += `\n${orgUrl_k}`;
     } else {
       text += ` - [JORFSearch](${orgUrl_k})`;

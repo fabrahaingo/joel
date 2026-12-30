@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import { FunctionTags } from "../entities/FunctionTags.ts";
 import {
@@ -366,7 +367,7 @@ export async function sendTagUpdates(
   let notification_text =
     "📢 Nouvelles publications parmi les fonctions que vous suivez :\n\n";
 
-  const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
+  const markdownLinkEnabled = supportsTextLinks(userInfo.messageApp);
 
   const tagOrder = Array.from(tagMap.keys());
   const lastTag = tagOrder[tagOrder.length - 1];

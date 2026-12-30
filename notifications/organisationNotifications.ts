@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import {
   ExtendedMiniUserInfo,
   ExternalMessageOptions,
@@ -387,7 +388,7 @@ export async function sendOrganisationUpdate(
     ? `${RETROACTIVE_HEADER} parmi les organisations que vous suivez :\n\n`
     : "📢 Nouvelles publications parmi les organisations que vous suivez :\n\n";
 
-  const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
+  const markdownLinkEnabled = supportsTextLinks(userInfo.messageApp);
 
   const keys = Array.from(organisationsUpdateRecordsMap.keys());
   const lastKey = keys[keys.length - 1];

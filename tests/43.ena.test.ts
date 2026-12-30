@@ -116,7 +116,7 @@ describe("enaCommand / promosCommand", () => {
     expect(logErrorSpy).toHaveBeenCalled();
   });
 
-  it("lists promotions (Signal hint)", async () => {
+  it("lists promotions", async () => {
     await promosCommand(makeSession(null, "Signal"));
     expect(String(sendSpy.mock.calls.at(-1)?.[0])).toContain("INSP");
   });
@@ -148,7 +148,7 @@ describe("promo follow-up", () => {
     expect(String(sendSpy.mock.calls[0][0])).toContain("trop ancienne");
   });
 
-  it("rejects an unknown promo (Signal hint)", async () => {
+  it("rejects an unknown promo", async () => {
     const session = makeSession(await makeUserDoc(), "Signal");
     await startPromo(session);
     await handleFollowUpMessage(session, "zzznope");

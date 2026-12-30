@@ -68,3 +68,7 @@ export async function enforceKeyboardLimits(
   );
   return undefined;
 }
+
+/** Whether the app can show a link behind a label. Others show bare addresses. */
+export const supportsTextLinks = (messageApp: MessageApp): boolean =>
+  messageApp !== "WhatsApp" && messageApp !== "Signal";

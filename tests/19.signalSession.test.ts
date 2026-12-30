@@ -13,7 +13,9 @@ const { findOrCreateSpy } = vi.hoisted(() => ({
 }));
 vi.mock("../models/User.ts", () => ({
   default: {
-    find: vi.fn(() => Promise.resolve([])),
+    find: vi.fn(() =>
+      Object.assign(Promise.resolve([]), { lean: () => Promise.resolve([]) })
+    ),
     findOne: vi.fn(() => ({ lean: () => Promise.resolve(null) })),
     updateOne: vi.fn(() => Promise.resolve({})),
     findOrCreate: findOrCreateSpy
@@ -26,7 +28,10 @@ import {
   sendSignalAppMessage
 } from "../entities/SignalSession.ts";
 import type { ISession } from "../types.ts";
-import type { SignalRestClient } from "../utils/signalRestClient.ts";
+import {
+  SignalApiError,
+  type SignalRestClient
+} from "../utils/signalRestClient.ts";
 
 const makeSignalCli = () => {
   const sendMessage = vi.fn(() => Promise.resolve());
@@ -120,6 +125,64 @@ describe("sendSignalAppMessage — phone normalisation", () => {
       hasAccount: true
     });
     expect(sendMessage.mock.calls[0][0]).toBe("+33600000000");
+  });
+});
+
+describe("sendSignalAppMessage links", () => {
+  it("sends a readable, intact address", async () => {
+    const { cli, sendMessage } = makeSignalCli();
+    await sendSignalAppMessage(
+      cli,
+      "+336",
+      "🔗 *Voir* [JORF](https://a.fr/b_c)",
+      {
+        forceNoKeyboard: true
+      }
+    );
+    expect(sendMessage).toHaveBeenCalledWith(
+      "+336",
+      "🔗 **Voir** JORF\nhttps://a.fr/b_c"
+    );
+  });
+});
+
+describe("recipients addressed by account id", () => {
+  const uuid = "11111111-1111-4111-8111-111111111111";
+
+  it("sends to the account id as is", async () => {
+    const { cli, sendMessage, createPoll } = makeSignalCli();
+    const session = new SignalSession(cli, "BOT", uuid, "fr", new Date());
+    await session.sendMessage("bonjour");
+    expect(sendMessage).toHaveBeenCalledWith(uuid, "bonjour");
+    expect(createPoll.mock.calls[0][0]).toBe(uuid);
+  });
+});
+
+describe("SignalSession typing for a bare number", () => {
+  it("restores the + of the recipient", () => {
+    const { cli, sendTyping } = makeSignalCli();
+    new SignalSession(cli, "BOT", "336", "fr", new Date()).sendTypingAction();
+    expect(sendTyping).toHaveBeenCalledWith("+336");
+  });
+});
+
+describe("sendSignalAppMessage failures", () => {
+  const send = async (error: Error) => {
+    const { cli, sendMessage, createPoll } = makeSignalCli();
+    sendMessage.mockRejectedValue(error);
+    const session = new SignalSession(cli, "BOT", "+336", "fr", new Date());
+    expect(await session.sendMessage("bonjour")).toBe(false);
+    expect(createPoll).not.toHaveBeenCalled();
+    return sendMessage.mock.calls.length;
+  };
+
+  it("does not retry a rate limit or a timeout", async () => {
+    expect(await send(new SignalApiError("rate limited", 429))).toBe(1);
+    expect(await send(new DOMException("timed out", "TimeoutError"))).toBe(1);
+  });
+
+  it("retries other failures", async () => {
+    expect(await send(new SignalApiError("network failure", 400))).toBe(4);
   });
 });
 

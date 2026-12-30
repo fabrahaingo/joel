@@ -60,7 +60,7 @@ En effet, à l’heure actuelle, la version électronique du JO ne permet pas de
 On a donc commencé par un bot Télégram pour être tenus au courant quotidiennement des mentions au JO des personnes qu’on voulait suivre.
 </br>
 
-EL parle désormais couramment **Telegram**, **WhatsApp** et **Matrix**, et son accent s’adapte à toute autre messagerie grâce à une interface d’intégration unique. Si votre équipe traîne ailleurs (Signal, Mattermost, IRC, tam-tam codé…), il suffit de brancher un nouveau connecteur et JOEL débarque !
+EL parle désormais couramment **Telegram**, **WhatsApp**, **Matrix** et **Signal**, et son accent s’adapte à toute autre messagerie grâce à une interface d’intégration unique. Si votre équipe traîne ailleurs (Mattermost, IRC, tam-tam codé…), il suffit de brancher un nouveau connecteur et JOEL débarque !
 </br>
 
 JOEL c’est aussi:

@@ -682,7 +682,35 @@ export function markdown2plainText(msg: string): string {
   // and only mangled French output.
   const emoteFreeText = msg.replace(emojiRegex(), "");
 
-  return emoteFreeText.replace(/[_*]/gu, "");
+  // Web addresses are matched first so that their underscores are kept.
+  return emoteFreeText.replace(
+    /(https?:\/\/[^\s*)]+)|[_*]/gu,
+    (_m, url: string | undefined) => url ?? ""
+  );
+}
+
+/** [label](url) as the label followed by the bare address on its own line. */
+export function markdownLinks2Text(input: string): string {
+  return input.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1\n$2");
+}
+
+const escapeSignalStyle = (text: string): string =>
+  text.replace(/[*~`|]/g, "\\$&");
+
+/**
+ * Converts JOEL's *bold*, _italic_ and [label](url) to the "styled" text mode
+ * of signal-cli-rest-api: **bold**, *italic*, and other style characters
+ * escaped with a backslash. Web addresses never start or end an emphasis.
+ */
+export function markdown2SignalStyled(input: string): string {
+  return markdownLinks2Text(input).replace(
+    /https?:\/\/[^\s*)]+|\*([^*\s](?:[^*\n]*[^*\s])?)\*|(?<![\p{L}\p{N}_])_([^_\s](?:[^_\n]*[^_\s])?)_(?![\p{L}\p{N}_])|[*~`|]/gu,
+    (match, bold: string | undefined, italic: string | undefined) => {
+      if (bold != null) return `**${escapeSignalStyle(bold)}**`;
+      if (italic != null) return `*${escapeSignalStyle(italic)}*`;
+      return escapeSignalStyle(match);
+    }
+  );
 }
 
 export function markdown2WHMarkdown(input: string): string {

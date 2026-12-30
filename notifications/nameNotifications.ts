@@ -1,3 +1,4 @@
+import { supportsTextLinks } from "../utils/uiLimits.ts";
 import { QueryFilter, Types } from "mongoose";
 import {
   ExtendedMiniUserInfo,
@@ -379,7 +380,7 @@ export async function sendNameMentionUpdates(
 
   const pluralHandler = updatedRecordMap.size > 1 ? "s" : "";
 
-  const markdownLinkEnabled = userInfo.messageApp !== "WhatsApp";
+  const markdownLinkEnabled = supportsTextLinks(userInfo.messageApp);
 
   let notification_text = `📢 Nouvelle${pluralHandler} publication${pluralHandler} parmi les noms que vous suivez manuellement:\n\n`;
 

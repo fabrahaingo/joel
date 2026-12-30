@@ -221,7 +221,7 @@ describe("searchPersonHistory — with records", () => {
     expect(refreshed?.followedPeople.length).toBe(1);
   });
 
-  it("notes extra mentions and full-history hint on Signal", async () => {
+  it("notes extra mentions on Signal", async () => {
     callPeopleSpy.mockResolvedValue([rec(), rec(), rec(), rec()]);
     const session = makeSession(await makeUserDoc(), "Signal");
     await searchPersonHistory(session, "Historique Jean Dupont", "latest");

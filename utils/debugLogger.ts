@@ -261,17 +261,22 @@ const startDebugPost = async (text: string): Promise<void> => {
 /**
  * Masks the identifiers of users in an alert bound for the debug chat, a
  * third-party store: phone numbers and other numeric chat ids keep their last
- * two digits, Matrix user ids and email addresses keep their server or domain.
+ * two digits, Matrix user ids and email addresses keep their server or domain,
+ * Signal account ids (UUIDs) keep their last four characters.
  * The console keeps the full text.
  */
 export const redactUserIdentifiers = (text: string): string =>
   text
+    .replace(
+      /\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{8}([0-9a-f]{4})\b/gi,
+      "…$1"
+    )
     .replace(/(?<![\w.@])[\w.+-]+@([A-Za-z0-9-]+\.[A-Za-z0-9.-]+)/g, "…@$1")
     .replace(
       /(?<![\w@])@[A-Za-z0-9._=/+-]+:([A-Za-z0-9.-]+(?::\d+)?)/g,
       "@…:$1"
     )
-    .replace(/(?<![\w.])\+?\d{6,15}(?![\w.])/g, (digits) =>
+    .replace(/(?<![\w.])\+?\d{6,15}(?!\w|\.\w)/g, (digits) =>
       digits.length > 2 ? `…${digits.slice(-2)}` : digits
     );
 

@@ -222,4 +222,22 @@ describe("user identifiers in debug alerts", () => {
       "Q12345678 JORFTEXT000012345678 port 3000 at 2026-12-28T10:00:00Z room !abc:matrix.org";
     expect(redactUserIdentifiers(text)).toBe(text);
   });
+
+  it("masks Signal account ids", async () => {
+    const { redactUserIdentifiers } = await import("../utils/debugLogger.ts");
+    expect(
+      redactUserIdentifiers("to 7dbeaaaa-11af-4111-8bbb-11111111abcd failed")
+    ).toBe("to …abcd failed");
+    expect(
+      redactUserIdentifiers(
+        "7DBEAAAA-11AF-4111-8BBB-11111111ABCD, 7dbeaaaa-11af-4111-8bbb-11111111ef01."
+      )
+    ).toBe("…ABCD, …ef01.");
+  });
+
+  it("masks a number that ends a sentence", async () => {
+    const { redactUserIdentifiers } = await import("../utils/debugLogger.ts");
+    expect(redactUserIdentifiers("id +33600000042. Fin")).toBe("id …42. Fin");
+    expect(redactUserIdentifiers("v 123456.7")).toBe("v 123456.7");
+  });
 });
