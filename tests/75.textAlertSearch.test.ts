@@ -187,6 +187,28 @@ describe("searchRecentPublications", () => {
     expect(countSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("lists and counts in one pass unless there is a single keyword", async () => {
+    await seed(mulberry32(76), 3000);
+    const findSpy = vi.spyOn(Publication, "find");
+    const aggregateSpy = vi.spyOn(Publication, "aggregate");
+    const startDate = new Date(now - 90 * DAY);
+    for (const expression of ["budget nomination", "budget 49", "49"])
+      await searchRecentPublications(
+        "Telegram",
+        parseTextAlertQuery(expression),
+        startDate
+      );
+    expect(aggregateSpy).toHaveBeenCalledTimes(3);
+    expect(findSpy).not.toHaveBeenCalled();
+    await searchRecentPublications(
+      "Telegram",
+      parseTextAlertQuery("budget"),
+      startDate
+    );
+    expect(aggregateSpy).toHaveBeenCalledTimes(3);
+    expect(findSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("bounds the query on the word-first index", async () => {
     await seed(mulberry32(77), 2000);
     const filter = buildTextAlertFilter(

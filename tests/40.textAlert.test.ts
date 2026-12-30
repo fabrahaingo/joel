@@ -172,6 +172,28 @@ describe("search-prompt answers", () => {
     expect(logErrorSpy).not.toHaveBeenCalled();
   });
 
+  it("falls back when listing and counting in one pass times out", async () => {
+    await seedPublications(105);
+    const spy = vi.spyOn(Publication, "aggregate").mockReturnValueOnce({
+      option: () =>
+        Promise.reject(
+          new mongoose.mongo.MongoServerError({
+            message: "operation exceeded time limit",
+            code: 50
+          })
+        )
+    } as never);
+    const countSpy = vi.spyOn(Publication, "countDocuments");
+    const session = makeSession(await makeUserDoc());
+    await runQuery(session, "decret budget");
+    expect(countSpy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    countSpy.mockRestore();
+    expect(allText()).toContain("Plus de 100 textes correspondent");
+    expect(allText().match(/Cliquer ici/g)).toHaveLength(10);
+    expect(logErrorSpy).not.toHaveBeenCalled();
+  });
+
   it("logs a count that fails for another reason, and still answers", async () => {
     await seedPublications(105);
     const spy = vi.spyOn(Publication, "countDocuments").mockReturnValueOnce({
@@ -314,13 +336,9 @@ describe("search-prompt answers", () => {
   });
 
   it("still answers when the near-match search fails", async () => {
-    const find = Publication.find.bind(Publication);
-    const spy = vi
-      .spyOn(Publication, "find")
-      .mockImplementationOnce(find as never)
-      .mockImplementationOnce(() => {
-        throw new Error("db down");
-      });
+    const spy = vi.spyOn(Publication, "find").mockImplementationOnce(() => {
+      throw new Error("db down");
+    });
     const session = makeSession(await makeUserDoc());
     await runQuery(session, "budget social");
     spy.mockRestore();

@@ -1,4 +1,4 @@
-import { mongo } from "mongoose";
+import { mongo, QueryFilter } from "mongoose";
 import User from "../models/User.ts";
 import { askFollowUpQuestion } from "../entities/FollowUpManager.ts";
 import { ISession, MessageApp, IUser } from "../types.ts";
@@ -44,6 +44,13 @@ const TEXT_NEAR_CANDIDATE_LIMIT = 1000;
 const TEXT_SEARCH_TIMEOUT_MS = 30_000;
 const TEXT_COUNT_TIMEOUT_MS = 2_000;
 const MONGO_MAX_TIME_EXPIRED = 50;
+const PREVIEW_PROJECTION = {
+  title: 1,
+  id: 1,
+  date: 1,
+  date_obj: 1,
+  _id: 0
+} as const;
 // Monthly matches above which the user is advised to narrow the expression
 const TEXT_ALERT_FREQUENT_PER_MONTH = 30;
 
@@ -576,14 +583,24 @@ export async function searchRecentPublications(
   if (filter == null)
     return { publications: [], total: 0, hasMore: false, perMonth: 0 };
 
+  const exactResult = (publications: PublicationPreview[], total: number) => ({
+    publications,
+    total,
+    hasMore: false,
+    perMonth: total / monthsSince(startDate)
+  });
+
   try {
-    const latest = await Publication.find(filter, {
-      title: 1,
-      id: 1,
-      date: 1,
-      date_obj: 1,
-      _id: 0
-    })
+    // The index alone sorts and counts the matches of a single keyword. Any
+    // other query reads each candidate document, so it does both in one pass.
+    const readsDocuments =
+      query.keywords.length !== 1 || query.unindexedWords.length > 0;
+    if (readsDocuments) {
+      const result = await countOrNull(messageApp, () => listAndCount(filter));
+      if (result != null) return exactResult(result.latest, result.total);
+    }
+
+    const latest = await Publication.find(filter, PREVIEW_PROJECTION)
       .sort({ date_obj: -1 })
       // One extra record tells whether a separate count is needed
       .limit(TEXT_RESULT_FALLBACK_COUNT + 1)
@@ -591,35 +608,59 @@ export async function searchRecentPublications(
       .lean();
     const publications = latest.slice(0, TEXT_RESULT_DISPLAY_LIMIT);
     if (latest.length <= TEXT_RESULT_FALLBACK_COUNT)
-      return {
-        publications,
-        total: latest.length,
-        hasMore: false,
-        perMonth: latest.length / monthsSince(startDate)
-      };
+      return exactResult(publications, latest.length);
 
-    try {
-      const total = await Publication.countDocuments(filter).maxTimeMS(
-        TEXT_COUNT_TIMEOUT_MS
-      );
-      return {
-        publications,
-        total,
-        hasMore: false,
-        perMonth: total / monthsSince(startDate)
-      };
-    } catch (error) {
-      if (!isMongoTimeout(error)) await logSearchError(messageApp, error);
-      return {
-        publications,
-        total: TEXT_RESULT_FALLBACK_COUNT,
-        hasMore: true,
-        perMonth:
-          latest.length / monthsSince(latest[latest.length - 1].date_obj)
-      };
-    }
+    const total = readsDocuments
+      ? null
+      : await countOrNull(messageApp, () =>
+          Publication.countDocuments(filter).maxTimeMS(TEXT_COUNT_TIMEOUT_MS)
+        );
+    if (total != null) return exactResult(publications, total);
+
+    return {
+      publications,
+      total: TEXT_RESULT_FALLBACK_COUNT,
+      hasMore: true,
+      perMonth: latest.length / monthsSince(latest[latest.length - 1].date_obj)
+    };
   } catch (error) {
     await logSearchError(messageApp, error);
+    return null;
+  }
+}
+
+async function listAndCount(
+  filter: QueryFilter<IPublication>
+): Promise<{ latest: PublicationPreview[]; total: number }> {
+  const [{ latest, count }] = await Publication.aggregate<{
+    latest: PublicationPreview[];
+    count: { total: number }[];
+  }>([
+    { $match: filter },
+    { $project: PREVIEW_PROJECTION },
+    {
+      $facet: {
+        latest: [
+          { $sort: { date_obj: -1 } },
+          { $limit: TEXT_RESULT_DISPLAY_LIMIT }
+        ],
+        count: [{ $count: "total" }]
+      }
+    }
+  ]).option({ maxTimeMS: TEXT_COUNT_TIMEOUT_MS });
+  // $count yields no document when nothing matches
+  return { latest, total: count.length > 0 ? count[0].total : 0 };
+}
+
+/** Result of a counting query, or null when it timed out or failed. */
+async function countOrNull<T>(
+  messageApp: MessageApp,
+  runQuery: () => PromiseLike<T>
+): Promise<T | null> {
+  try {
+    return await runQuery();
+  } catch (error) {
+    if (!isMongoTimeout(error)) await logSearchError(messageApp, error);
     return null;
   }
 }
@@ -651,7 +692,7 @@ export async function searchNearPublications(
   try {
     const candidates = await Publication.find(
       buildNearMatchFilter(query, startDate),
-      { title: 1, id: 1, date: 1, _id: 0 }
+      PREVIEW_PROJECTION
     )
       .sort({ date_obj: -1 })
       .limit(TEXT_NEAR_CANDIDATE_LIMIT)
