@@ -67,14 +67,14 @@ En effet, à l’heure actuelle, la version électronique du JO ne permet pas de
 On a donc commencé par un bot Télégram pour être tenus au courant quotidiennement des mentions au JO des personnes qu’on voulait suivre.
 </br>
 
-EL parle désormais couramment **Telegram**, **WhatsApp**, **Matrix** et **Signal**, et son accent s’adapte à toute autre messagerie grâce à une interface d’intégration unique. Si votre équipe traîne ailleurs (Mattermost, IRC, tam-tam codé…), il suffit de brancher un nouveau connecteur et JOEL débarque !
+JOEL parle désormais couramment **Tchap**, **WhatsApp**, **Signal**, **Telegram** et **Matrix**, et son accent s’adapte à toute autre messagerie grâce à une interface d’intégration unique. Si votre équipe traîne ailleurs (Mattermost, IRC, tam-tam codé…), il suffit de brancher un nouveau connecteur et JOEL débarque !
 </br>
 
 JOEL c’est aussi:
 
 <li> ⌨️ Une solution 100% open source</li>
 <li> 💸 Un outil d’intérêt général sans but lucratif </li>
-<li>🛡 Vos données sont anonymisées et ne sont pas réutilisées </li>
+<li>🛡 Vos données ne sont ni vendues, ni utilisées pour de la publicité </li>
 <li>🧩 Un nouvel élément de transparence et d’accessibilité du JO, dans la logique initiée par l’outil Jorfsearch de <a href="https://github.com/nathanncohen">Nathann Cohen</a> sur lequel est construit JOEL </li>
 </br> 🤔 Et pourquoi « JOEL »? 
 En hommage au <a href="https://fr.wikipedia.org/wiki/Fichier:Publicit%C3%A9_3615_JOEL.png">3615 JOEL</a>, qui permettait de consulter le <b>J</b>ournal <b>O</b>fficiel <b>EL</b>ectronique sur Minitel 😉 </br>
@@ -87,12 +87,14 @@ JOEL se base sur l'outil l'outil <a href="https://jorfsearch.steinertriples.ch/"
 
 ### Prérequis
 
-JOEL requiert d'avoir téléchargé au moins une des applications compatibles (Telegram, WhatsApp, Matrix… ou la messagerie que vous brancherez vous-même 😎).
+JOEL requiert d'avoir téléchargé au moins une des applications compatibles (Tchap, WhatsApp, Signal, Telegram, Matrix… ou la messagerie que vous brancherez vous-même 😎).
 
 ### Installation
 
 Depuis le [site](https://www.joel-officiel.fr/), vous pouvez ouvrir JOEL dans Tchap, WhatsApp, Signal, Telegram ou Matrix. Le [guide d'utilisation](https://www.joel-officiel.fr/guide-utilisation.html) explique les premiers pas.
 
+- Tchap : <a href="https://links.joel-officiel.fr/tchap">Pour les agents publics !</a>
+- Signal : <a href="https://links.joel-officiel.fr/signal">C'est ici !</a>
 - Telegram : <a href="https://t.me/JOEL_hellofabot">Par ici !</a>
 - WhatsApp : <a href="https://wa.me/33769441915?text=Bonjour%20JOEL%20!">Par là !</a>
 - Matrix : <a href="https://matrix.to/#/@joel_bot:matrix.org">Ici encore !</a>
@@ -101,19 +103,12 @@ Depuis le [site](https://www.joel-officiel.fr/), vous pouvez ouvrir JOEL dans Tc
 
 #### Rechercher une personne
 
-Pour rechercher une personne, vous pouvez cliquer sur le bouton "🔍 Rechercher" qui vous renverra sa dernière nomination au JO.
+Touchez « 👨‍💼 Nominations », puis envoyez le prénom et le nom de la personne. JOEL affiche les dernières mentions de cette personne au JO.
 
-<p align="center">
-  <a href="./img/tuto/search.png">
-    <img src="img/tuto/search.png" alt="Logo" width=1125 height=2436>
-  </a>
-</p>
+Vous avez repéré une personne à ne pas lâcher des yeux ? Touchez « 🔎 Suivre » sous le résultat. Vous pouvez aussi :
 
-Vous avez repéré une personne à ne pas lâcher des yeux ? Cliquez sur 🏃‍♀️ et laissez-vous guider. Vous pouvez :
-
-- 🧑 Ajouter une personne individuellement (prénom + nom)
 - 🎓 Importer toute une promotion ENA/INSP en un clin d'œil
-- 📰 Coller un extrait du JO (JORF) pour extraire automatiquement les noms à suivre
+- 📰 Envoyer la référence d'un texte du JO (par exemple JORFTEXT000052060473) pour suivre les personnes qui y sont citées
 
 #### Suivre des organisations et des fonctions
 
@@ -130,11 +125,13 @@ Les nominations ne concernent pas que des personnes :
 
 ## Bug
 
-En cas de bug, contactez hellofabien@pm.me en mentionnant votre identifiant personnel (obtenu en cliquant sur le bouton "🐞")
+En cas de bug, écrivez à contact@joel-officiel.fr en mentionnant votre identifiant personnel (obtenu en touchant « ❓ Aide & Stats »).
 
 ## Confidentialité
 
-JOEL ne cherchera jamais à vous identifier. Vos données sont anonymisées et ne seront jamais réutilisées. 🛡
+Pour vous envoyer vos alertes, JOEL enregistre vos suivis et votre identifiant de messagerie. Sur WhatsApp, cet identifiant est votre numéro de téléphone. Vos données ne sont ni vendues, ni utilisées pour de la publicité. 🛡
+
+Le détail se trouve dans la [politique de confidentialité](https://www.joel-officiel.fr/politique-confidentialite.html).
 
 ## Contribuer
 
