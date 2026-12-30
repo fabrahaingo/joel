@@ -86,9 +86,9 @@ const PublicationSchema = new Schema<IPublication>(
 );
 
 PublicationSchema.index({ id: 1 }, { unique: true });
-// Text alert keyword search (`normalizedTitleWords` $all / $in, date range,
-// newest first). Word-first so that the planner bounds the scan on the most
-// selective keyword.
+// Text alert keyword search (`normalizedTitleWords` $in, date range, newest
+// first). Word-first so that the planner bounds the scan on the most selective
+// keyword. It returns whole words in date order; word prefixes need a sort.
 PublicationSchema.index({ normalizedTitleWords: 1, date_obj: -1 });
 
 // Pre-save hook to compute normalized title fields

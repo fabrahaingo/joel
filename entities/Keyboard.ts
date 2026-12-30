@@ -32,6 +32,13 @@ export const KEYBOARD_KEYS: Record<
       await textAlertCommand(session);
     }
   },
+  TEXT_SEARCH_NEW: {
+    key: { text: "📰 Autre recherche" },
+    action: async (session: ISession) => {
+      const { textAlertCommand } = await import("../commands/textAlert.ts");
+      await textAlertCommand(session);
+    }
+  },
   PEOPLE_SEARCH: {
     key: { text: "👨‍💼 Nominations" },
     action: async (session: ISession) => {

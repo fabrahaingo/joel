@@ -13,12 +13,12 @@ import {
   formatDuration,
   timeDaysBetweenDates
 } from "../utils/date.utils.ts";
+import { getSplitTextMessageSize } from "../utils/text.utils.ts";
 import {
-  fuzzyIncludesPrepared,
-  getSplitTextMessageSize,
-  normalizeFrenchText,
-  prepareFuzzyMatchText
-} from "../utils/text.utils.ts";
+  alertMatchesTitle,
+  parseTextAlertQuery,
+  prepareAlertTitle
+} from "../utils/textAlertSearch.utils.ts";
 import {
   NotificationTask,
   dispatchTasksToMessageApps
@@ -88,14 +88,11 @@ export async function notifyAlertStringUpdates(
 
   // Matching is distinct alerts × records, computed once per alert string and
   // shared by every user following it. Each record is prepared once per run.
-  const preparedRecords = metaRecords.map((record) => {
-    const normalizedTitle = normalizeFrenchText(record.title);
-    return {
-      record,
-      title: prepareFuzzyMatchText(normalizedTitle),
-      publicationTime: record.date ? new Date(record.date).getTime() : null
-    };
-  });
+  const preparedRecords = metaRecords.map((record) => ({
+    record,
+    title: prepareAlertTitle(record.title),
+    publicationTime: record.date ? new Date(record.date).getTime() : null
+  }));
 
   const matchesByAlert = new Map<string, number[]>();
   for (const user of usersFollowingAlerts) {
@@ -106,9 +103,9 @@ export async function notifyAlertStringUpdates(
 
   let alertsMatched = 0;
   for (const [alertString, matchedRecordIdx] of matchesByAlert) {
-    const alert = prepareFuzzyMatchText(normalizeFrenchText(alertString));
+    const alert = parseTextAlertQuery(alertString);
     preparedRecords.forEach((entry, idx) => {
-      if (fuzzyIncludesPrepared(entry.title, alert)) matchedRecordIdx.push(idx);
+      if (alertMatchesTitle(alert, entry.title)) matchedRecordIdx.push(idx);
     });
     // The bot shares this event loop: let it answer between batches.
     if (++alertsMatched % ALERT_MATCH_YIELD_EVERY === 0)
