@@ -13,6 +13,7 @@ import { deleteUserAndCleanup } from "../utils/userDeletion.utils.ts";
 import axios, { AxiosError, isAxiosError } from "axios";
 import { Keyboard, KEYBOARD_KEYS } from "./Keyboard.ts";
 import { logError } from "../utils/debugLogger.ts";
+import { enforceKeyboardLimits } from "../utils/uiLimits.ts";
 import pLimit from "p-limit";
 import {
   chatThrottleKey,
@@ -175,6 +176,11 @@ export async function sendTelegramMessage(
     ? umami.logAsync
     : umami.log;
 
+  const keyboard =
+    options.keyboard &&
+    ((await enforceKeyboardLimits(TelegramMessageApp, options.keyboard)) ??
+      mainMenuKeyboardTelegram);
+
   const mArr = splitText(message, TELEGRAM_MESSAGE_CHAR_LIMIT);
 
   const chatIdTg = parseInt(chatId);
@@ -193,11 +199,11 @@ export async function sendTelegramMessage(
           is_disabled: true
         }
       };
-      if (i == mArr.length - 1 && options.keyboard !== undefined) {
+      if (i == mArr.length - 1 && keyboard !== undefined) {
         payload.reply_markup = {
           selective: true,
           resize_keyboard: true,
-          keyboard: options.keyboard
+          keyboard
         };
       }
       await axios.post(

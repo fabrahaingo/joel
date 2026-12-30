@@ -15,6 +15,7 @@ import {
 import { MatrixClient, MatrixError } from "matrix-bot-sdk";
 import { Keyboard, KEYBOARD_KEYS, KeyboardKey } from "./Keyboard.ts";
 import { logError } from "../utils/debugLogger.ts";
+import { enforceKeyboardLimits } from "../utils/uiLimits.ts";
 import {
   chatThrottleKey,
   markSent,
@@ -170,6 +171,10 @@ export async function sendMatrixMessage(
     ? umami.logAsync
     : umami.log;
   let keyboard = options.keyboard;
+  if (keyboard != null)
+    keyboard =
+      (await enforceKeyboardLimits(client.messageApp, keyboard)) ??
+      mainMenuKeyboardMatrix;
   if (!options.forceNoKeyboard) keyboard ??= mainMenuKeyboardMatrix;
 
   const mArr = splitText(message, MATRIX_MESSAGE_CHAR_LIMIT);
@@ -322,6 +327,11 @@ export async function sendPollMenu(
   // Spaces the poll from the previous message to this user when given.
   chatId?: string
 ): Promise<boolean> {
+  if (
+    (await enforceKeyboardLimits(client.messageApp, [pollMenu.options])) == null
+  )
+    return false;
+
   //const body = fallbackBody(pollMenu.title, pollMenu.options);
 
   const content = {

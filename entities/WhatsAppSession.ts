@@ -26,6 +26,7 @@ import { deleteUserAndCleanup } from "../utils/userDeletion.utils.ts";
 import { Keyboard, KEYBOARD_KEYS, KeyboardKey } from "./Keyboard.ts";
 import { MAIN_MENU_MESSAGE } from "../commands/default.ts";
 import { logError, logWarning } from "../utils/debugLogger.ts";
+import { enforceKeyboardLimits } from "../utils/uiLimits.ts";
 import { timeDaysBetweenDates } from "../utils/date.utils.ts";
 import {
   chatThrottleKey,
@@ -312,31 +313,17 @@ export async function sendWhatsAppMessage(
   )
     interactiveKeyboard = fullMenuKeyboard;
   else if (options.keyboard != null) {
-    const keyboardFlat = replaceWHButtons(options.keyboard).flat();
-    if (keyboardFlat.length > 3) {
-      await logError(
-        "WhatsApp",
-        `WhatsApp keyboard length for buttons is ${String(keyboardFlat.length)}>3 : ${keyboardFlat.map((k) => k.text).join(", ")}`
-      );
-      keyboardFlat.forEach((k) => {
-        console.log(k.text);
-      });
-      return false;
-    }
-    for (const key of keyboardFlat) {
-      if (key.text.length > 20) {
-        await logError(
-          "WhatsApp",
-          `WhatsApp keyboard text too long, aborting: ${key.text}`
-        );
-        return false;
-      }
-    }
+    const keyboard = await enforceKeyboardLimits(
+      WhatsAppMessageApp,
+      replaceWHButtons(options.keyboard)
+    );
+    const keyboardFlat = keyboard?.flat() ?? [];
     const [firstButton, ...otherButtons] = keyboardFlat.map(
       (u, idx) => new Button(`reply_${String(idx)}`, u.text)
     );
     // ActionButtons needs at least one button; an empty keyboard sends plain text.
-    if (keyboardFlat.length > 0)
+    if (keyboard == null) interactiveKeyboard = fullMenuKeyboard;
+    else if (keyboardFlat.length > 0)
       interactiveKeyboard = new ActionButtons(firstButton, ...otherButtons);
   }
 

@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
+import { expectKeyboardsToFit } from "./keyboardChecks.ts";
 import mongoose from "mongoose";
 
 const { logErrorSpy, callPeopleSpy, refAnswerSpy } = vi.hoisted(() => ({
@@ -32,7 +33,15 @@ import type { ISession, IUser } from "../types.ts";
 import type { JORFSearchItem } from "../entities/JORFSearchResponse.ts";
 import { JORFSEARCH_UNAVAILABLE_TEXT } from "../utils/jorfSearchHealth.ts";
 
-const sendSpy = vi.fn(() => Promise.resolve(true));
+const sent: unknown[][] = [];
+const recordSend = (...args: unknown[]) => {
+  sent.push(args);
+  return Promise.resolve(true);
+};
+const sendSpy = vi.fn(recordSend);
+afterEach(() => {
+  expectKeyboardsToFit(sent.splice(0));
+});
 const makeSession = (
   user: IUser | null,
   app: ISession["messageApp"] = "Telegram"
@@ -78,7 +87,7 @@ beforeEach(async () => {
   if (!mongoose.connection.db) throw new Error("no db");
   await mongoose.connection.db.dropDatabase();
   vi.clearAllMocks();
-  sendSpy.mockResolvedValue(true);
+  sendSpy.mockImplementation(recordSend);
   callPeopleSpy.mockResolvedValue([rec()]);
   refAnswerSpy.mockResolvedValue(true);
 });

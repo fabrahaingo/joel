@@ -5,7 +5,7 @@ import {
   WHATSAPP_MESSAGE_CHAR_LIMIT,
   WHATSAPP_MAX_LINES
 } from "../entities/WhatsAppSession.ts";
-import { SIGNAL_MESSAGE_CHAR_LIMIT } from "../entities/SignalSession.ts";
+import { SIGNAL_MESSAGE_BYTE_LIMIT } from "../entities/SignalSession.ts";
 import { MATRIX_MESSAGE_CHAR_LIMIT } from "../entities/MatrixSession.ts";
 
 const injectionCharacters = /[<>`{}[\]$]/g;
@@ -21,10 +21,14 @@ export function sanitizeUserInput(input: string): string {
     .replace(markdownCharacters, "");
 }
 
+const graphemes = new Intl.Segmenter("fr", { granularity: "grapheme" });
+
+/** `max` counts UTF-16 code units, or UTF-8 bytes when `unit` is "bytes". */
 export function splitText(
   text: string,
   max: number,
-  maxLines?: number
+  maxLines?: number,
+  unit: "chars" | "bytes" = "chars"
 ): string[] {
   if (!Number.isFinite(max) || max <= 0) return [text];
 
@@ -103,6 +107,34 @@ export function splitText(
     return -1; // Not found
   }
 
+  // Furthest end (exclusive) of a chunk starting at i that respects `max`.
+  function limitEnd(s: string, i: number): number {
+    if (unit === "chars") return Math.min(i + max, s.length);
+    let bytes = 0;
+    let k = i;
+    while (k < s.length) {
+      const code = s.codePointAt(k) ?? 0;
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+      if (bytes > max) break;
+      k += code < 0x10000 ? 1 : 2;
+    }
+    return k;
+  }
+
+  // Moves a cut that falls inside a visible character (emoji, accent built from
+  // several code points) to the start of that character.
+  function wholeCharacterCut(s: string, i: number, end: number): number {
+    if (end === i) return (s.codePointAt(i) ?? 0) > 0xffff ? i + 2 : i + 1;
+    const at = graphemes
+      .segment(s.slice(i, end + 32))
+      .containing(end - i)?.index;
+    if (at !== undefined && at > 0) return i + at;
+    // One visible character fills the whole chunk: keep code points whole.
+    const splitsPair = (s.codePointAt(end - 1) ?? 0) > 0xffff;
+    if (splitsPair) return end - 1 > i ? end - 1 : end + 1;
+    return end;
+  }
+
   function appendSegment(segmentText: string): void {
     const n = segmentText.length;
     let i = 0;
@@ -112,7 +144,7 @@ export function splitText(
       while (i < n && (segmentText[i] === "\n" || segmentText[i] === "\r")) i++;
       if (i >= n) break;
 
-      let end = Math.min(i + max, n);
+      let end = limitEnd(segmentText, i);
 
       if (end < n) {
         // 1) Prefer a newline within [i, end)
@@ -126,7 +158,7 @@ export function splitText(
           // 2) Otherwise prefer last whitespace within [i, end)
           let j = end;
           while (j > i && !isSpace(segmentText.charCodeAt(j - 1))) j--;
-          if (j > i) end = j;
+          end = j > i ? j : wholeCharacterCut(segmentText, i, end);
         }
       }
 
@@ -146,7 +178,8 @@ export function splitText(
       }
 
       // 4) If we couldn't find a better break, hard-cut at max to ensure progress
-      if (end === i) end = Math.min(i + max, n);
+      if (end === i)
+        end = wholeCharacterCut(segmentText, i, limitEnd(segmentText, i));
 
       const chunk = trimEdgeNewlines(segmentText.slice(i, end));
       if (chunk.length) chunks.push(chunk);
@@ -174,7 +207,8 @@ export function getSplitTextMessageSize(text: string, app: MessageApp): number {
         .length;
 
     case "Signal":
-      return splitText(text, SIGNAL_MESSAGE_CHAR_LIMIT).length;
+      return splitText(text, SIGNAL_MESSAGE_BYTE_LIMIT, undefined, "bytes")
+        .length;
 
     default:
       throw new Error("Unknown message app");

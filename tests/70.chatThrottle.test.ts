@@ -48,7 +48,7 @@ import {
 } from "../entities/WhatsAppSession.ts";
 import {
   sendSignalAppMessage,
-  SIGNAL_MESSAGE_CHAR_LIMIT
+  SIGNAL_MESSAGE_BYTE_LIMIT
 } from "../entities/SignalSession.ts";
 import { sendMatrixMessage } from "../entities/MatrixSession.ts";
 import type { ExtendedMiniUserInfo } from "../entities/Session.ts";
@@ -264,7 +264,7 @@ describe("Signal send schedule", () => {
 
   it("spaces chunks by 2 s and leaves no spacing after the last one", async () => {
     const cli = fakeSignal();
-    const long = "a".repeat(SIGNAL_MESSAGE_CHAR_LIMIT + 10);
+    const long = "a".repeat(SIGNAL_MESSAGE_BYTE_LIMIT + 10);
     const { doneAt } = await settle(
       sendSignalAppMessage(cli, "33600000000", long, baseOpt)
     );

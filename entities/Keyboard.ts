@@ -127,6 +127,22 @@ export const KEYBOARD_KEYS: Record<
       await helpCommand(session);
     }
   },
+  CONFIRM_YES: {
+    key: { text: "✅ Oui" },
+    keepFollowUpAlive: true
+  },
+  CONFIRM_NO: {
+    key: { text: "❌ Non" },
+    keepFollowUpAlive: true
+  },
+  BATCH_ADD_ALL: {
+    key: { text: "✅ Tout ajouter" },
+    keepFollowUpAlive: true
+  },
+  BATCH_CANCEL: {
+    key: { text: "❌ Annuler" },
+    keepFollowUpAlive: true
+  },
   FOLLOW_UP_FOLLOW: {
     key: { text: "🔎 Suivre" },
     keepFollowUpAlive: true
@@ -140,3 +156,8 @@ export const KEYBOARD_KEYS: Record<
     keepFollowUpAlive: true
   }
 };
+
+/** Whether `text` is exactly the label of one of JOEL's buttons. */
+export function isKeyboardLabel(text: string): boolean {
+  return Object.values(KEYBOARD_KEYS).some(({ key }) => key.text === text);
+}

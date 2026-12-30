@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
+import { expectKeyboardsToFit } from "./keyboardChecks.ts";
 import mongoose from "mongoose";
 
 const { logErrorSpy } = vi.hoisted(() => ({
@@ -19,7 +20,15 @@ import { processMessage } from "../commands/Commands.ts";
 import { handleFollowUpMessage } from "../entities/FollowUpManager.ts";
 import type { ISession, IUser } from "../types.ts";
 
-const sendSpy = vi.fn(() => Promise.resolve(true));
+const sent: unknown[][] = [];
+const recordSend = (...args: unknown[]) => {
+  sent.push(args);
+  return Promise.resolve(true);
+};
+const sendSpy = vi.fn(recordSend);
+afterEach(() => {
+  expectKeyboardsToFit(sent.splice(0));
+});
 const makeSession = (user: IUser | null): ISession =>
   ({
     messageApp: "Telegram",
@@ -48,7 +57,7 @@ beforeEach(async () => {
   if (!mongoose.connection.db) throw new Error("no db");
   await mongoose.connection.db.dropDatabase();
   vi.clearAllMocks();
-  sendSpy.mockResolvedValue(true);
+  sendSpy.mockImplementation(recordSend);
 });
 
 describe("followFunctionCommand", () => {

@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
+import { expectKeyboardsToFit } from "./keyboardChecks.ts";
 import mongoose from "mongoose";
 
 const { logErrorSpy, searchOrgSpy } = vi.hoisted(() => ({
@@ -30,7 +31,15 @@ import {
   WIKIDATA_UNAVAILABLE_TEXT
 } from "../utils/jorfSearchHealth.ts";
 
-const sendSpy = vi.fn(() => Promise.resolve(true));
+const sent: unknown[][] = [];
+const recordSend = (...args: unknown[]) => {
+  sent.push(args);
+  return Promise.resolve(true);
+};
+const sendSpy = vi.fn(recordSend);
+afterEach(() => {
+  expectKeyboardsToFit(sent.splice(0));
+});
 const makeSession = (
   user: IUser | null,
   app: ISession["messageApp"] = "Telegram"
@@ -63,7 +72,7 @@ beforeEach(async () => {
   if (!mongoose.connection.db) throw new Error("no db");
   await mongoose.connection.db.dropDatabase();
   vi.clearAllMocks();
-  sendSpy.mockResolvedValue(true);
+  sendSpy.mockImplementation(recordSend);
 });
 
 describe("searchOrganisation + search follow-up", () => {

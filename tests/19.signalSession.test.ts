@@ -155,7 +155,7 @@ describe("SignalSession.sendMessage wrapper", () => {
     expect(createPoll.mock.calls[0][2]).toEqual(["📋 A", "💼 B", "❓ C"]);
   });
 
-  it("falls back to the full menu for a single-option keyboard (poll needs >= 2)", async () => {
+  it("pairs a lone button with the help, as a poll needs two options", async () => {
     const { cli, createPoll } = makeSignalCli();
     const session = new SignalSession(
       cli,
@@ -168,10 +168,44 @@ describe("SignalSession.sendMessage wrapper", () => {
       keyboard: [[{ text: "🔎 Suivre" }]]
     });
     expect(createPoll).toHaveBeenCalledTimes(1);
-    const answers = createPoll.mock.calls[0][2] as string[];
-    // The lone button is replaced by the full main menu (>= 2 options).
-    expect(answers.length).toBeGreaterThanOrEqual(2);
-    expect(answers).not.toContain("🔎 Suivre");
+    expect(createPoll.mock.calls[0][2]).toEqual([
+      "🔎 Suivre",
+      "❓ Aide & Stats"
+    ]);
+  });
+
+  it("shows the main menu and logs when a keyboard exceeds the poll limits", async () => {
+    const { cli, createPoll, sendMessage } = makeSignalCli();
+    const session = new SignalSession(
+      cli,
+      "BOT",
+      "+33600000000",
+      "fr",
+      new Date()
+    );
+    await session.sendMessage("Choisir :", {
+      keyboard: [Array.from({ length: 11 }, (_, i) => ({ text: String(i) }))]
+    });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(logErrorSpy).toHaveBeenCalledTimes(1);
+    expect(createPoll.mock.calls[0][2]).toContain("📋 Mes suivis");
+  });
+
+  it("splits a long text by bytes, not characters", async () => {
+    const { cli, sendMessage } = makeSignalCli();
+    const session = new SignalSession(
+      cli,
+      "BOT",
+      "+33600000000",
+      "fr",
+      new Date()
+    );
+    await session.sendMessage("é".repeat(1500), { forceNoKeyboard: true });
+    const texts = sendMessage.mock.calls.map((c) => String(c[1]));
+    expect(texts).toHaveLength(2);
+    expect(texts.join("")).toBe("é".repeat(1500));
+    for (const t of texts)
+      expect(Buffer.byteLength(t)).toBeLessThanOrEqual(2000);
   });
 
   it("sends no poll for an empty keyboard", async () => {

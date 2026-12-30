@@ -230,33 +230,24 @@ describe("sendWhatsAppTemplate", () => {
 });
 
 describe("sendWhatsAppMessage — keyboard validation", () => {
-  it("aborts when the keyboard has more than 3 buttons", async () => {
-    const sendMessage = vi.fn();
+  it.each([
+    ["more than 3 buttons", ["a", "b", "c", "d"]],
+    ["a label over 20 chars", ["x".repeat(21)]]
+  ])("sends the main menu for %s", async (_name, labels) => {
+    const sendMessage = vi.fn(() =>
+      Promise.resolve({ messages: [{ id: "x" }] })
+    );
     const api = { sendMessage } as unknown as WhatsAppAPI;
-    const keyboard = [
-      [{ text: "a" }, { text: "b" }],
-      [{ text: "c" }, { text: "d" }]
-    ];
     const res = await sendWhatsAppMessage(api, waUser(), "hi", {
       useAsyncUmamiLog: false,
       hasAccount: true,
-      keyboard
+      keyboard: [labels.map((text) => ({ text }))]
     });
-    expect(res).toBe(false);
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("aborts when a keyboard button label exceeds 20 chars", async () => {
-    const sendMessage = vi.fn();
-    const api = { sendMessage } as unknown as WhatsAppAPI;
-    const keyboard = [[{ text: "x".repeat(21) }]];
-    const res = await sendWhatsAppMessage(api, waUser(), "hi", {
-      useAsyncUmamiLog: false,
-      hasAccount: true,
-      keyboard
-    });
-    expect(res).toBe(false);
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(res).toBe(true);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(sendMessage.mock.calls[0])).toContain(
+      "Menu principal"
+    );
   });
 });
 
